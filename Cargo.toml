@@ -1,0 +1,10 @@
+[package]
+name = "bspline-rrt"
+version = "0.1.0"
+edition = "2021"
+description = "Randomized Bidirectional B-Spline Parameterization Motion Planning for car-like nonholonomic vehicles (Elbanhawi, Simic & Jazar, IEEE T-ITS 2015) with modern enhancements."
+license = "MIT OR Apache-2.0"
+keywords = ["robotics", "motion-planning", "rrt", "bspline", "autonomous-vehicles"]
+categories = ["algorithms", "science::robotics"]
+
+[dependencies]

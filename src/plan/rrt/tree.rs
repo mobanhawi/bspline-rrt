@@ -1,0 +1,225 @@
+//! Internal RRT search tree with synchronized 2D KD-tree spatial indexing.
+
+use crate::geometry::{Pose2D, Vec2};
+use crate::kdtree::KdTree2D;
+
+use super::PlanContext;
+
+/// A single node stored inside a [`SearchTree`].
+#[derive(Debug, Clone)]
+pub(super) struct TreeNode {
+    pub(super) pose: Pose2D,
+    pub(super) parent: Option<usize>,
+    /// Virtual incoming parent position used only when `parent.is_none()`.
+    virtual_parent: Vec2,
+    /// Cumulative Euclidean cost from the tree root.
+    pub(super) cost: f64,
+    /// Whether this node is eligible for nearest-neighbor selection and branching.
+    pub(super) expandable: bool,
+}
+
+/// RRT search tree pairing an arena of [`TreeNode`]s with a [`KdTree2D`] index.
+#[derive(Debug, Clone)]
+pub(super) struct SearchTree {
+    nodes: Vec<TreeNode>,
+    kdtree: KdTree2D,
+    /// True if node 1 is a boundary-heading anchor whose edge `0 -> 1` enforces exact heading.
+    has_heading_anchor: bool,
+}
+
+impl SearchTree {
+    /// Initializes a search tree at `root`, optionally placing a fixed-heading anchor node.
+    pub(super) fn init(root: Pose2D, ctx: &PlanContext<'_>) -> Self {
+        let mut tree = Self {
+            nodes: Vec::with_capacity(256),
+            kdtree: KdTree2D::new(),
+            has_heading_anchor: false,
+        };
+        let heading = root.heading_vec();
+        let virtual_parent = root.position() - heading * ctx.config.d_max;
+
+        if ctx.config.enforce_boundary_headings {
+            // Try placing the fixed-heading anchor node at d_min (or shorter fallback).
+            let d_anchor = ctx.config.d_min;
+            let candidates = [d_anchor, 0.75 * d_anchor, 0.5 * d_anchor];
+            for &dist in &candidates {
+                if dist <= 1e-6 {
+                    continue;
+                }
+                let anchor_pos = root.position() + heading * dist;
+                if ctx.config.bounds.contains(anchor_pos)
+                    && ctx
+                        .map
+                        .is_segment_free(root.position(), anchor_pos, ctx.radius)
+                {
+                    tree.nodes.push(TreeNode {
+                        pose: root,
+                        parent: None,
+                        virtual_parent,
+                        cost: 0.0,
+                        expandable: false,
+                    });
+                    let anchor_pose = Pose2D::new(anchor_pos.x, anchor_pos.y, root.theta);
+                    tree.nodes.push(TreeNode {
+                        pose: anchor_pose,
+                        parent: Some(0),
+                        virtual_parent: root.position(),
+                        cost: dist,
+                        expandable: true,
+                    });
+                    tree.kdtree.insert(anchor_pos, anchor_pose.theta, 1);
+                    tree.has_heading_anchor = true;
+                    return tree;
+                }
+            }
+        }
+
+        // Fallback (or enforce_boundary_headings == false): branch directly from root.
+        tree.nodes.push(TreeNode {
+            pose: root,
+            parent: None,
+            virtual_parent,
+            cost: 0.0,
+            expandable: true,
+        });
+        tree.kdtree.insert(root.position(), root.theta, 0);
+        tree
+    }
+
+    /// Number of nodes currently stored in this tree.
+    #[inline]
+    pub(super) fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Index of the most recently added node (guaranteed valid because `init` inserts >= 1 node).
+    #[inline]
+    pub(super) fn tip_index(&self) -> usize {
+        self.nodes.len() - 1
+    }
+
+    /// Returns `true` if the tree starts with a protected boundary-heading anchor edge.
+    #[inline]
+    pub(super) fn has_heading_anchor(&self) -> bool {
+        self.has_heading_anchor
+    }
+
+    /// Returns a reference to node `idx`.
+    #[inline]
+    pub(super) fn node(&self, idx: usize) -> &TreeNode {
+        &self.nodes[idx]
+    }
+
+    /// Returns a reference to the spatial KD-tree index.
+    #[inline]
+    pub(super) fn kdtree(&self) -> &KdTree2D {
+        &self.kdtree
+    }
+
+    /// Appends a new child node attached to `parent` and indexes it in the KD-tree.
+    #[inline]
+    pub(super) fn add_node(&mut self, pose: Pose2D, parent: usize) -> usize {
+        let p_pos = self.nodes[parent].pose.position();
+        let cost = self.nodes[parent].cost + p_pos.distance(pose.position());
+        let id = self.nodes.len();
+        self.nodes.push(TreeNode {
+            pose,
+            parent: Some(parent),
+            virtual_parent: p_pos,
+            cost,
+            expandable: true,
+        });
+        self.kdtree.insert(pose.position(), pose.theta, id);
+        id
+    }
+
+    /// Returns the incoming parent position of `idx` (or virtual parent if `idx` is root).
+    #[inline]
+    pub(super) fn parent_pos(&self, idx: usize) -> Vec2 {
+        match self.nodes[idx].parent {
+            Some(p) => self.nodes[p].pose.position(),
+            None => self.nodes[idx].virtual_parent,
+        }
+    }
+
+    /// Traces waypoints from root (`0`) down to `idx`.
+    pub(super) fn path_from_root(&self, mut idx: usize) -> Vec<Vec2> {
+        let mut pts = Vec::new();
+        loop {
+            pts.push(self.nodes[idx].pose.position());
+            match self.nodes[idx].parent {
+                Some(p) => idx = p,
+                None => break,
+            }
+        }
+        pts.reverse();
+        pts
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::geometry::Bounds2D;
+    use crate::map::{Box2D, ObstacleSet};
+    use crate::plan::rrt::PlannerConfig;
+    use crate::vehicle::BicycleModel;
+
+    use super::*;
+
+    #[test]
+    fn init_places_heading_anchor_when_free_and_falls_back_when_blocked() {
+        let bounds = Bounds2D::new(0.0, 0.0, 30.0, 30.0);
+        let vehicle = BicycleModel::from_max_curvature(0.4, 2.5, 1.0);
+        let mut cfg = PlannerConfig::new(vehicle, bounds);
+        cfg.d_min = 2.0;
+        cfg.enforce_boundary_headings = true;
+
+        // Open space -> anchor placed at d_min ahead of root.
+        let open = ObstacleSet::new().with_bounds(bounds);
+        let ctx_open = PlanContext::new(&cfg, &open);
+        let root = Pose2D::new(5.0, 15.0, 0.0);
+        let mut tree = SearchTree::init(root, &ctx_open);
+        assert!(tree.has_heading_anchor());
+        assert_eq!(tree.len(), 2);
+        assert_eq!(tree.tip_index(), 1);
+        assert!(!tree.node(0).expandable);
+        assert!(tree.node(1).expandable);
+        assert!(tree.node(1).pose.position().distance(Vec2::new(7.0, 15.0)) < 1e-12);
+
+        let child = tree.add_node(Pose2D::new(10.0, 15.0, 0.0), 1);
+        assert_eq!(
+            tree.path_from_root(child),
+            vec![
+                Vec2::new(5.0, 15.0),
+                Vec2::new(7.0, 15.0),
+                Vec2::new(10.0, 15.0)
+            ]
+        );
+        assert_eq!(tree.parent_pos(child), Vec2::new(7.0, 15.0));
+
+        // Obstacle immediately ahead blocks even 0.5*d_min -> falls back to root-only tree.
+        let mut blocked = ObstacleSet::new().with_bounds(bounds);
+        blocked.add_box(Box2D::new(6.1, 13.0, 8.0, 17.0));
+        let ctx_blocked = PlanContext::new(&cfg, &blocked);
+        let tree_fb = SearchTree::init(root, &ctx_blocked);
+        assert!(!tree_fb.has_heading_anchor());
+        assert_eq!(tree_fb.len(), 1);
+        assert!(tree_fb.node(0).expandable);
+
+        // enforce_boundary_headings = false -> root-only tree even in open space.
+        cfg.enforce_boundary_headings = false;
+        let ctx_no_anchor = PlanContext::new(&cfg, &open);
+        let tree_na = SearchTree::init(root, &ctx_no_anchor);
+        assert!(!tree_na.has_heading_anchor());
+        assert_eq!(tree_na.len(), 1);
+
+        // Even if checker has no workspace bounds, anchor must not be placed outside config.bounds.
+        cfg.enforce_boundary_headings = true;
+        let unbounded_checker = ObstacleSet::new();
+        let ctx_unbounded = PlanContext::new(&cfg, &unbounded_checker);
+        let edge_root = Pose2D::new(29.8, 15.0, 0.0);
+        let tree_edge = SearchTree::init(edge_root, &ctx_unbounded);
+        assert!(!tree_edge.has_heading_anchor());
+        assert_eq!(tree_edge.len(), 1);
+    }
+}

@@ -1,0 +1,107 @@
+# Enhancements & Embedded Architecture Notes
+
+This document details the mathematical findings, robotics/numerical hardening, decoupled map/plan architecture, and embedded engineering design built on top of:
+
+> M. Elbanhawi, M. Simic, and R. Jazar, *"Randomized Bidirectional B-Spline Parameterization Motion Planning,"* IEEE Transactions on Intelligent Transportation Systems, 2015 (DOI: `10.1109/TITS.2015.2477355`).
+
+Every planner enhancement is configurable via `PlannerConfig`, and `PlannerConfig::paper_faithful(vehicle, bounds)` toggles them off to closely match the baseline Algorithm 1 from the paper.
+
+---
+
+## 1. Proof Erratum Fixed in Equation (6)
+
+In the IEEE proof of Equation (6), the denominator polynomial was typeset with `- 4u + 1` inside the `- 2u^2(...)` parentheses:
+
+```text
+Proof text:  ... - 2 u^2 (r cos(alpha) - 3 - 4 u + 1)
+Exact math:  ... - 2 u^2 (r cos(alpha) - 3) - 4 u + 1
+```
+
+Moving `- 4u + 1` outside the parentheses yields:
+
+$$k(u) = \frac{2 r u (u - 1) \sin\alpha}{3 L \left(u^4 (r^2 - 2 r \cos\alpha + 1) + 4 u^3 (r \cos\alpha - 1) - 2 u^2 (r \cos\alpha - 3) - 4 u + 1\right)^{3/2}}$$
+
+To avoid catastrophic floating-point cancellation at small interior angles $\alpha$ or extreme leg-length ratios $r \in [10^{-3}, 10^3]$, the denominator is evaluated in the algebraically identical non-negative sum-of-squares form:
+
+$$a^2 + b^2 - 2ab\cos\alpha = \left((a - b) + 2 b \sin^2\frac{\alpha}{2}\right)^2 + (b\sin\alpha)^2$$
+
+which matches exact De Boor curvature to full `f64` precision across all $(L, r, \alpha, u)$.
+
+---
+
+## 2. Mathematical & Planning Enhancements
+
+### 2.1 Strict Global Curvature Bound (`CurvatureBoundMode::StrictGlobal`)
+- **Gap in baseline**: Equation (6) gives the exact curvature of a standalone *both-ends-clamped* 5-point cubic B-spline (`[0, 0, 0, 0, 0.5, 1, 1, 1, 1]`). When $K \ge 4$ waypoints are combined into a **single global clamped uniform cubic B-spline** with midpoint insertion:
+  - Interior turning segments ($1 \le i \le K - 3$) use the *uniform* cubic B-spline basis (`[0, 1, 2, 3, 4, 5, 6, 7, 8]`), whose closed-form first-span curvature is:
+    $$k_{\text{unif},1}(t) = \frac{16 r t \sin\alpha}{L \left((2 - t^2)^2 + r^2 t^4 - 2 r t^2 (2 - t^2) \cos\alpha\right)^{3/2}}, \quad t \in [0, 1]$$
+    with span 2 given by symmetry $(L, r, t) \mapsto (rL, 1/r, 1 - t)$, and exact analytical peak solving $5 A x^2 + 2 B x - C = 0$ ($x = t^2$) via Citardauq's cancellation-free quadratic formula.
+  - The first and last turning segments use *one-sided clamped* knot vectors (`[0,0,0,0,1,2,3,4,5]` and `[0,1,2,3,4,5,5,5,5]`), evaluated via exact closed-form expressions (`curvature_left_clamped_span0` / `curvature_left_clamped_span1`) and analytical/hinted peak finding.
+  - For a symmetric $90^\circ$ turn ($r = 1$), the uniform interior peak curvature is **exactly $1.5\times$** higher than Equation (6).
+- **Enhancement**: `CurvatureBoundMode::StrictGlobal` (default) evaluates the exact worst-case peak curvature over all four knot configurations (uniform interior, left-clamped, right-clamped, and both-clamped Eq. 6), mathematically guaranteeing $|k(u)| \le k_{\max}$ everywhere on the final global $C^2$ spline—even after `Prune` deletes neighboring nodes.
+
+### 2.2 Exact Clamped Cubic B-Spline Arc Collision Verification (Zero-Alloc)
+- **Gap in baseline**: Checking only straight control-polygon segments `q_near -> q_new` misses obstacles protruding into the smoothed inner corner, and checking only uniform interior arcs underestimates inward deviation at clamped first/last boundary corners.
+- **Enhancement**: When `config.check_spline_arc_collision = true` (default), `Extend`, `Join`, `choose_best_parent`, and `Prune` verify the exact boundary-aware turning arc (`TurnArcClamping::{Uniform, StartClamped, EndClamped, BothClamped}`) via `SplineCollisionExt::is_clamped_turn_arc_free`, which evaluates De Boor points directly on the stack via `try_for_each_clamped_turn_arc_point` with **zero heap allocations** and immediate short-circuiting. Final candidate verification uses dense sampling (`(len * 32).max(400)`) to prevent chord-sagitta grazing misses on long pruned spans.
+
+### 2.3 Wrapped & Weighted Heading Metric
+- **Enhancement**: `config.wrap_heading_metric = true` replaces the raw $|\theta_{\text{rand}} - \theta_i|$ branch-cut discontinuity in Equation (7) with shortest wrapped angular difference $|\operatorname{wrap}(\theta_{\text{rand}} - \theta_i)| \in [0, \pi]$ scaled by `config.heading_weight`.
+
+### 2.4 Exact Boundary-Heading Enforcement
+- **Enhancement**: With `config.enforce_boundary_headings = true` (default), lead-in and lead-out anchors along $\theta_{\text{start}}$ and $\theta_{\text{goal}}$ are seeded and protected during `Prune`, guaranteeing exact terminal headings and zero terminal curvature (straight wheels at start and goal).
+
+### 2.5 2D KD-Tree Spatial Index (`KdTree2D`)
+- Dynamic auto-rebalancing 2D KD-tree with exact pruning for the full position + heading metric (Eq. 7), bulk `O(N log N)` construction (`from_points`), $k$-NN / radius queries, and **zero-allocation** existence queries (`any_within_radius`, `any_within_segment`) powering grid-free point-cloud collision maps.
+
+### 2.6 Narrow-Passage Bridge-Test Sampling & Anytime Informed Optimization
+- Mixes configurable Bridge-Test narrow-passage sampling (`bridge_test_probability`, default `0.10`) with uniform Voronoi-biased exploration, optional greedy multi-step `Join`, RRT\*-style local parent selection, Informed RRT\* prolate-ellipse refinement (`anytime_iterations > 0`) minimizing `arc_length + curvature_cost_weight * integral(k^2 ds)`, and multi-pass farthest-first `Prune` shortcutting.
+
+### 2.7 Exact Analytical Longitudinal Speed Profiler (`plan::trajectory`)
+- `generate_velocity_profile` computes a time-optimal forward–backward velocity profile respecting:
+  - Cruise speed $v \le v_{\max}$
+  - Lateral acceleration $v^2 |k(s)| \le a_{\text{lat,max}}$
+  - Longitudinal acceleration/braking $a_{\text{lon}} \in [-a_{\text{decel}}, a_{\text{accel}}]$
+  - Exact analytical steering-rate limit $|\dot{\phi}| \le \dot{\phi}_{\max}$ via `CubicBSpline::max_abs_curvature_rate_ds(u)`, taking the maximum of both one-sided third-derivative limits $c'''(u^-)$ and $c'''(u^+)$ across every $C^2$ interior knot jump.
+  - Exact constant-acceleration time integration $\Delta t = 2 \Delta s / (v_i + v_{i+1})$ from rest without artificial low-speed bias (using `min_integration_speed` solely when both endpoints are identically zero).
+
+---
+
+## 3. Decoupled Map Architecture & Sensor Ingestion (`crate::map`)
+
+To support embedded robotics stacks where perception and motion planning run as independent subsystems (often on different RTOS tasks or update rates), maps and planning are strictly separated:
+
+1. **Strict Dependency Direction (`crate::plan -> crate::map -> crate::geometry / crate::kdtree`)**:
+   - `crate::map` has **zero imports** from `crate::plan`, `crate::vehicle`, or `crate::rng`.
+   - `CollisionMap` exposes only geometric/spatial predicates (`is_point_free`, `is_segment_free`, `is_polyline_free`, `bounds`).
+   - Spline-specific collision checks (`is_turn_arc_free`, `is_clamped_turn_arc_free`, `is_spline_free`) live in `crate::plan::SplineCollisionExt`, implemented generically for `T: CollisionMap + ?Sized`.
+
+2. **Uniform Sensor-to-Map Ingestion (`crate::map::sensor`)**:
+   - **`MapInput` trait**: Any external perception source implements `for_each_obstacle_point(&self, f: &mut dyn FnMut(Vec2))` (and optionally overrides `apply_to_grid` for free-space ray clearing) to populate `OccupancyGrid2D`, `PointCloud2D`, or `PointObstacleMap` uniformly.
+   - **`LidarScan2D` & Zero-Copy `LidarScan2DRef<'a>`**: Projects 2D polar range scans from an arbitrary sensor mounting `Pose2D` into world space. `LidarScan2DRef<'a>` borrows `&'a [f64]` directly from static/DMA ring buffers with zero copying. Supports both hit-only insertion and free-space ray clearing (`clear_free_rays`), handling ROS-style `+inf` max-range no-returns.
+   - **`PointCloud2D` & Grid-Free `PointObstacleMap`**: Allows planning directly on LIDAR, radar, or stereo-depth obstacle clouds via a balanced `KdTree2D` without allocating a raster grid.
+   - **`CompositeMap`**: Fuses heterogeneous `CollisionMap` layers (e.g., live LIDAR `OccupancyGrid2D` + static HD-map `ObstacleSet` keep-out polygons).
+
+---
+
+## 4. Embedded & Real-Time Firmware Design Considerations
+
+| Concern | Implementation Strategy |
+| --- | --- |
+| **Hot-loop heap allocations** | `SplineCollisionExt::is_clamped_turn_arc_free`, `is_turn_arc_free`, `is_spline_free`, `CubicBSpline::curvature_energy`, `KdTree2D::any_within_radius`, `KdTree2D::any_within_segment`, and `OccupancyGrid2D::raytrace_ray` all execute with **zero heap allocations**. |
+| **Periodic sensor refresh** | `OccupancyGrid2D` retains its internal `inflated_cells` buffer and Euclidean disk `inflation_offsets` across `clear()` and live `apply_input()` updates, achieving **zero steady-state allocations** in periodic 10–50 Hz LIDAR update loops. `precompute_inflation_into` also supports caller-managed double-buffered ping-pong memory. |
+| **Bounded ray-tracing work** | `OccupancyGrid2D::raytrace_ray` applies Liang–Barsky slab clipping against the grid AABB before stepping with integer Bresenham, strictly bounding loop iterations to `<= width + height` even if an untrusted range reading lies kilometers outside the grid. |
+| **Untrusted sensor hardening** | `LidarScan2DRef`, `LidarScan2D`, `PointCloud2D`, `OccupancyGrid2D::world_to_cell`, and all `CollisionMap` implementations guard against `NaN`, `+/-inf`, negative ranges/radii, empty slices, and inverted scan metadata without panicking (failing safe as colliding on corrupted query poses). |
+| **Determinism & zero deps** | Pure Rust `std`, deterministic `Xoshiro256++` PRNG seeded via `PlannerConfig::seed`, ensuring bit-for-bit reproducible trajectories for regression replay and SIL/HIL certification. |
+
+---
+
+## 5. Future Enhancement Roadmap
+
+Ideas intentionally left outside v0.1 to keep the core crate lean, which fit cleanly onto the decoupled `map` / `plan` boundaries:
+
+1. **Multi-Circle / Oriented Bounding Box Vehicle Footprint**: Evaluate 2–3 overlapping circles along `spline.heading(u)` for tight parking bays and narrow lanes.
+2. **Reverse / Cusp Maneuvers (Reeds–Shepp Style)**: Support gear-change cusp nodes where speed reaches `0` and the vehicle switches between forward and reverse cubic B-spline segments.
+3. **Full Tree Rewiring (Nonholonomic Bi-RRT\*)**: Extend local parent selection to full subtree rewiring when curvature feasibility is preserved across all child edges.
+4. **Quintic ($p = 5$, $C^3$/$C^4$) B-Spline Support**: Guarantee continuous curvature derivative $dk/ds$ analytically.
+5. **Log-Odds Probabilistic `OccupancyGrid2D` & Incremental Replanning (ERRT / RRT-X)**: Add log-odds Bayesian cell updates for noisy LIDAR sensors and incrementally prune invalidated RRT subtrees on map updates.
+6. **`no_std` + `alloc` Support & Optional `serde` / SVG Feature Flags**: Gate `std`-only error traits and serialization/visualization behind Cargo feature flags for bare-metal Cortex-M / RISC-V flight and rover controllers.

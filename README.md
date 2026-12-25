@@ -1,0 +1,201 @@
+# `bspline-rrt`
+
+A pure-Rust, zero-dependency implementation of **Randomized Bidirectional B-Spline Parameterization Motion Planning** for car-like nonholonomic vehicles:
+
+> M. Elbanhawi, M. Simic, and R. Jazar, *"Randomized Bidirectional B-Spline Parameterization Motion Planning,"* IEEE Transactions on Intelligent Transportation Systems, 2015. DOI: `10.1109/TITS.2015.2477355`.
+
+This crate implements the complete paper algorithm—coupled kinematic bicycle model, midpoint-inserted $C^2$ cubic B-spline paths, closed-form 5-point curvature checking, continuous reachable-cone steering (`New_Node`), bidirectional tree growth and BVP connection (`Join`), and `Prune` shortcutting—architected with strict separation between **Maps** (`crate::map`) and **Planning** (`crate::plan`) for embedded and real-time robotics firmware.
+
+---
+
+## Architecture: Decoupled Maps & Planning
+
+```text
+  Sensors (2D LIDAR, Radar, Depth, Ultrasonic, V2X)
+                       │  implements MapInput
+                       ▼
+  ┌──────────────────────────────────────────────────────────┐
+  │  crate::map  (depends ONLY on geometry & kdtree)         │
+  │  • CollisionMap trait                                    │
+  │  • OccupancyGrid2D (ray-traced updates, O(1) inflation)  │
+  │  • ObstacleSet (Box2D, Circle2D, Polygon2D)              │
+  │  • PointObstacleMap (grid-free KD-tree point cloud map)  │
+  │  • CompositeMap (fuses live grids + static HD-map zones) │
+  │  • LidarScan2D / LidarScan2DRef (zero-copy DMA slices)   │
+  └──────────────────────────┬───────────────────────────────┘
+                             │  &dyn CollisionMap
+                             ▼
+  ┌──────────────────────────────────────────────────────────┐
+  │  crate::plan                                             │
+  │  • SplineCollisionExt (zero-alloc B-spline checks)       │
+  │  • BSplineRrtPlanner (bidirectional RRT + anytime opt)   │
+  │  • CubicBSpline (C^2 clamped midpoint-inserted spline)   │
+  │  • Curvature bounds (StrictGlobal & PaperEq6)            │
+  │  • Trajectory velocity profiler (lat/lon/steering-rate)  │
+  └──────────────────────────────────────────────────────────┘
+```
+
+- **`crate::map`** has **zero imports** from `crate::plan`, B-splines, curvature, or vehicle models—perception teams and embedded firmware can build or swap map representations without pulling in planning internals.
+- **`crate::plan`** consumes environment geometry strictly through `&dyn CollisionMap`, adding zero-allocation spline arc collision verification via the [`SplineCollisionExt`] extension trait.
+
+---
+
+## Key Features
+
+- **Zero external dependencies**: Pure Rust `std`, deterministic `Xoshiro256++` PRNG, bounded-work loops, and fail-safe handling of untrusted/non-finite sensor inputs.
+- **Guaranteed $C^2$ continuous paths**: Single clamped cubic B-spline with midpoint insertion (continuous position, velocity, acceleration, and steering profiles).
+- **Dual curvature bound modes**:
+  - `CurvatureBoundMode::StrictGlobal` *(default)*: Exact worst-case bound over all uniform & clamped interior/boundary knot spans of the global B-spline, guaranteeing $|k(u)| \le k_{\max}$ everywhere on the final curve.
+  - `CurvatureBoundMode::PaperEq6`: Exact Equation (6) from the paper (with the proof parenthesis erratum fixed).
+- **Sensor-agnostic map ingestion (`crate::map::sensor`)**:
+  - `LidarScan2D` and zero-copy borrowed `LidarScan2DRef<'a>` (accepting `&'a [f64]` DMA/ring buffers) with Liang-Barsky-clipped integer Bresenham ray-tracing for free-space clearing and hit marking.
+  - `MapInput` trait for plugging in any sensor (LIDAR, radar, depth cameras, ultrasonic rings, V2X feeds).
+  - `PointCloud2D` and grid-free `PointObstacleMap` backed by a balanced `KdTree2D` with zero-allocation $O(\log N)$ point/segment collision queries.
+  - `OccupancyGrid2D` with reusable internal inflation buffers (`precompute_inflation` / `precompute_inflation_into`) for zero steady-state heap allocations in periodic real-time map refreshes.
+  - `CompositeMap` to fuse live sensor maps with static geometric `ObstacleSet` keep-out zones (`Box2D`, `Circle2D`, `Polygon2D`).
+- **Spatial indexing, narrow passages & anytime optimization**:
+  - Exact 2D `KdTree2D` supporting admissible pruning under the position + heading metric (Eq. 7) as well as $k$-NN, radius, and zero-alloc existence queries.
+  - Bridge-Test narrow-passage sampling, greedy multi-step `Join`, RRT\*-style local parent selection, Informed RRT\* ellipsoidal refinement, curvature-energy cost $\int k(s)^2\,ds$, and multi-pass `Prune` shortcutting.
+- **Longitudinal speed profiler**:
+  - Forward–backward time-optimal `Trajectory` generator respecting cruise speed, lateral acceleration ($v^2 |k| \le a_{\text{lat,max}}$), longitudinal accel/decel, and exact analytical steering-rate bounds $|\dot{\phi}| \le \dot{\phi}_{\max}$ across $C^2$ interior knot jumps.
+
+---
+
+## Quick Start
+
+### 1. Geometric Map + Velocity-Profiled Trajectory
+
+```rust
+use bspline_rrt::{
+    generate_velocity_profile, BSplineRrtPlanner, BicycleModel, Bounds2D, Box2D, ObstacleSet,
+    PlannerConfig, Pose2D, VelocityProfileConfig,
+};
+
+fn main() {
+    let bounds = Bounds2D::new(0.0, 0.0, 60.0, 40.0);
+    let mut obstacles = ObstacleSet::new().with_bounds(bounds);
+    obstacles.add_box(Box2D::new(24.0, 10.0, 34.0, 30.0));
+
+    // k_max = 0.4 m^-1, wheelbase = 2.5 m, bounding circle radius = 1.0 m
+    let vehicle = BicycleModel::from_max_curvature(0.4, 2.5, 1.0);
+
+    // Use PlannerConfig::paper_faithful(vehicle, bounds) to reproduce the 2015 paper closely.
+    let mut config = PlannerConfig::new(vehicle, bounds);
+    config.anytime_iterations = 200; // Optional anytime Informed RRT* refinement
+
+    let planner = BSplineRrtPlanner::new(config);
+    let start = Pose2D::new(5.0, 20.0, 0.0);
+    let goal = Pose2D::new(55.0, 20.0, 0.0);
+
+    let result = planner.plan(start, goal, &obstacles).expect("feasible path");
+    println!(
+        "Planned C2 path: length = {:.2} m, max |k| = {:.4} m^-1 (limit {:.4})",
+        result.stats.pruned_arc_length,
+        result.stats.max_curvature,
+        vehicle.max_curvature(),
+    );
+
+    let traj = generate_velocity_profile(
+        &result.spline,
+        &vehicle,
+        &VelocityProfileConfig::default(),
+    );
+    println!(
+        "Trajectory duration = {:.2} s, max |a_lat| = {:.2} m/s^2",
+        traj.total_time(),
+        traj.max_abs_lat_accel(),
+    );
+}
+```
+
+### 2. Live 2D LIDAR (`LidarScan2DRef`) -> `OccupancyGrid2D` -> `BSplineRrtPlanner`
+
+```rust
+use bspline_rrt::map::{LidarScan2DRef, OccupancyGrid2D};
+use bspline_rrt::plan::{BSplineRrtPlanner, PlannerConfig};
+use bspline_rrt::{BicycleModel, Pose2D, Vec2};
+
+let vehicle = BicycleModel::from_max_curvature(0.4, 2.5, 1.0);
+let mut grid = OccupancyGrid2D::new_empty(Vec2::new(0.0, 0.0), 0.5, 100, 60);
+
+// Zero-copy borrowed scan directly from an embedded DMA / ring buffer:
+let dma_ranges: [f64; 3] = [14.0, 12.5, f64::INFINITY];
+let scan = LidarScan2DRef::new(
+    Pose2D::new(5.0, 15.0, 0.0),
+    -0.25, // angle_min (rad)
+    0.25,  // angle_increment (rad)
+    0.2,   // range_min (m)
+    30.0,  // range_max (m)
+    &dma_ranges,
+);
+
+// Updates grid with free-space ray clearing + obstacle hits (zero heap allocations).
+grid.apply_input(&scan);
+// Reuses internal inflation & offset buffers after the first frame (zero steady-state allocs).
+grid.precompute_inflation(vehicle.collision_radius);
+
+let planner = BSplineRrtPlanner::new(PlannerConfig::new(vehicle, grid.bounds()));
+let plan = planner
+    .plan(Pose2D::new(5.0, 15.0, 0.0), Pose2D::new(45.0, 15.0, 0.0), &grid)
+    .expect("collision-free path");
+```
+
+### 3. Custom Perception Feed (`MapInput`) & Grid-Free `PointObstacleMap`
+
+```rust
+use bspline_rrt::map::{MapInput, PointObstacleMap};
+use bspline_rrt::{Bounds2D, Vec2};
+
+struct RadarFrame {
+    detections: [Vec2; 2],
+}
+
+impl MapInput for RadarFrame {
+    fn for_each_obstacle_point(&self, f: &mut dyn FnMut(Vec2)) {
+        for &pt in &self.detections {
+            f(pt);
+        }
+    }
+}
+
+let radar = RadarFrame {
+    detections: [Vec2::new(20.0, 10.0), Vec2::new(21.0, 11.0)],
+};
+let bounds = Bounds2D::new(0.0, 0.0, 50.0, 30.0);
+// Plan directly on a KD-tree point map without allocating a raster grid:
+let map = PointObstacleMap::from_input(&radar, 0.4).with_bounds(bounds);
+```
+
+---
+
+## Module Layout
+
+| Module | Purpose |
+| --- | --- |
+| `src/geometry.rs` | `Vec2`, `Pose2D` (`transform_point`, `compose`), `Bounds2D` (`union`, `intersection`), angle wrapping, segment distances |
+| `src/vehicle.rs` | `BicycleModel` (Eq. 1a curvature bound, Eq. 1b state transition, $1.5 W$ vehicle footprint) |
+| `src/kdtree.rs` | Dynamic balanced 2D KD-tree with exact Eq. (7) pruning, bulk `from_points`, and zero-alloc `any_within_radius` / `any_within_segment` |
+| `src/map/mod.rs` | `CollisionMap` trait (zero dependency on `plan`) and map re-exports |
+| `src/map/shapes.rs` | `ObstacleSet`, `Box2D`, `Circle2D`, `Polygon2D` |
+| `src/map/grid.rs` | `OccupancyGrid2D` with clipped integer Bresenham `raytrace_ray`, `clear`, and reusable-buffer `precompute_inflation` / `precompute_inflation_into` |
+| `src/map/composite.rs` | `CompositeMap` fusing heterogeneous `CollisionMap` layers |
+| `src/map/sensor.rs` | `MapInput` trait, `LidarScan2D`, zero-copy `LidarScan2DRef`, `PointCloud2D`, and KD-tree-backed `PointObstacleMap` |
+| `src/plan/mod.rs` | `SplineCollisionExt` (zero-alloc B-spline arc & curve collision checks) and planning re-exports |
+| `src/plan/bspline.rs` | Midpoint insertion, clamped uniform knots, zero-alloc De Boor evaluation, analytical `|dk/ds|`, streaming turn-arc evaluation |
+| `src/plan/curvature.rs` | Cancellation-free Eq. (6) + `StrictGlobal` analytical/hybrid peak curvature bounds and $\alpha_{\min}$ solver |
+| `src/plan/rrt/` | `BSplineRrtPlanner` (`config`, `tree`, `sampler`, `prune`, `result`) consuming `&dyn CollisionMap` |
+| `src/plan/trajectory.rs` | Forward–backward longitudinal speed profiler (`Trajectory`, `VelocityProfileConfig`) |
+| `src/rng.rs` | Deterministic `Xoshiro256++` PRNG |
+
+---
+
+## Running Tests & Verification
+
+```bash
+cargo test
+cargo test --release
+cargo clippy --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+```
+
+See [`ENHANCEMENTS.md`](./ENHANCEMENTS.md) for a detailed mathematical, algorithmic, and embedded architecture breakdown.
