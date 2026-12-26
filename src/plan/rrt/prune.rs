@@ -68,31 +68,32 @@ fn shortcut_valid(ctx: &PlanContext<'_>, pts: &[Vec2], i: usize, j: usize) -> bo
         }
     }
 
-    // Collision check straight edge and affected corner arcs.
-    if !ctx.map.is_segment_free(a, b, ctx.radius) {
+    // Collision check straight edge and affected corner arcs (pts is in forward travel order).
+    let edge_heading = (b - a).angle();
+    if !ctx.is_directed_segment_free(a, b, edge_heading) {
         return false;
     }
     if ctx.config.check_spline_arc_collision {
         let samples = ctx.config.spline_arc_samples_per_span;
         if i > 0
-            && !ctx.map.is_clamped_turn_arc_free(
+            && !ctx.map.is_clamped_turn_arc_footprint_free(
                 pts[i - 1],
                 a,
                 b,
                 TurnArcClamping::from_flags(i == 1, j + 1 == pts.len()),
-                ctx.radius,
+                ctx.footprint,
                 samples,
             )
         {
             return false;
         }
         if j + 1 < pts.len()
-            && !ctx.map.is_clamped_turn_arc_free(
+            && !ctx.map.is_clamped_turn_arc_footprint_free(
                 a,
                 b,
                 pts[j + 1],
                 TurnArcClamping::from_flags(i == 0, j + 2 == pts.len()),
-                ctx.radius,
+                ctx.footprint,
                 samples,
             )
         {

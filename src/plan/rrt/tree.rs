@@ -25,18 +25,26 @@ pub(super) struct SearchTree {
     kdtree: KdTree2D,
     /// True if node 1 is a boundary-heading anchor whose edge `0 -> 1` enforces exact heading.
     has_heading_anchor: bool,
+    /// True if this tree grows backward from the goal pose (tree edges point opposite to forward travel).
+    is_goal_tree: bool,
 }
 
 impl SearchTree {
     /// Initializes a search tree at `root`, optionally placing a fixed-heading anchor node.
-    pub(super) fn init(root: Pose2D, ctx: &PlanContext<'_>) -> Self {
+    pub(super) fn init(root: Pose2D, is_goal_tree: bool, ctx: &PlanContext<'_>) -> Self {
         let mut tree = Self {
             nodes: Vec::with_capacity(256),
             kdtree: KdTree2D::new(),
             has_heading_anchor: false,
+            is_goal_tree,
         };
         let heading = root.heading_vec();
         let virtual_parent = root.position() - heading * ctx.config.d_max;
+        let vehicle_heading = if is_goal_tree {
+            crate::geometry::wrap_angle(root.theta + std::f64::consts::PI)
+        } else {
+            root.theta
+        };
 
         if ctx.config.enforce_boundary_headings {
             // Try placing the fixed-heading anchor node at d_min (or shorter fallback).
@@ -48,9 +56,7 @@ impl SearchTree {
                 }
                 let anchor_pos = root.position() + heading * dist;
                 if ctx.config.bounds.contains(anchor_pos)
-                    && ctx
-                        .map
-                        .is_segment_free(root.position(), anchor_pos, ctx.radius)
+                    && ctx.is_directed_segment_free(root.position(), anchor_pos, vehicle_heading)
                 {
                     tree.nodes.push(TreeNode {
                         pose: root,
@@ -102,6 +108,12 @@ impl SearchTree {
     #[inline]
     pub(super) fn has_heading_anchor(&self) -> bool {
         self.has_heading_anchor
+    }
+
+    /// Returns `true` if this tree grows backward from the goal pose.
+    #[inline]
+    pub(super) fn is_goal_tree(&self) -> bool {
+        self.is_goal_tree
     }
 
     /// Returns a reference to node `idx`.
@@ -178,7 +190,7 @@ mod tests {
         let open = ObstacleSet::new().with_bounds(bounds);
         let ctx_open = PlanContext::new(&cfg, &open);
         let root = Pose2D::new(5.0, 15.0, 0.0);
-        let mut tree = SearchTree::init(root, &ctx_open);
+        let mut tree = SearchTree::init(root, false, &ctx_open);
         assert!(tree.has_heading_anchor());
         assert_eq!(tree.len(), 2);
         assert_eq!(tree.tip_index(), 1);
@@ -201,7 +213,7 @@ mod tests {
         let mut blocked = ObstacleSet::new().with_bounds(bounds);
         blocked.add_box(Box2D::new(6.1, 13.0, 8.0, 17.0));
         let ctx_blocked = PlanContext::new(&cfg, &blocked);
-        let tree_fb = SearchTree::init(root, &ctx_blocked);
+        let tree_fb = SearchTree::init(root, false, &ctx_blocked);
         assert!(!tree_fb.has_heading_anchor());
         assert_eq!(tree_fb.len(), 1);
         assert!(tree_fb.node(0).expandable);
@@ -209,7 +221,7 @@ mod tests {
         // enforce_boundary_headings = false -> root-only tree even in open space.
         cfg.enforce_boundary_headings = false;
         let ctx_no_anchor = PlanContext::new(&cfg, &open);
-        let tree_na = SearchTree::init(root, &ctx_no_anchor);
+        let tree_na = SearchTree::init(root, false, &ctx_no_anchor);
         assert!(!tree_na.has_heading_anchor());
         assert_eq!(tree_na.len(), 1);
 
@@ -218,7 +230,7 @@ mod tests {
         let unbounded_checker = ObstacleSet::new();
         let ctx_unbounded = PlanContext::new(&cfg, &unbounded_checker);
         let edge_root = Pose2D::new(29.8, 15.0, 0.0);
-        let tree_edge = SearchTree::init(edge_root, &ctx_unbounded);
+        let tree_edge = SearchTree::init(edge_root, false, &ctx_unbounded);
         assert!(!tree_edge.has_heading_anchor());
         assert_eq!(tree_edge.len(), 1);
     }

@@ -64,6 +64,10 @@ which matches exact De Boor curvature to full `f64` precision across all $(L, r,
   - Exact analytical steering-rate limit $|\dot{\phi}| \le \dot{\phi}_{\max}$ via `CubicBSpline::max_abs_curvature_rate_ds(u)`, taking the maximum of both one-sided third-derivative limits $c'''(u^-)$ and $c'''(u^+)$ across every $C^2$ interior knot jump.
   - Exact constant-acceleration time integration $\Delta t = 2 \Delta s / (v_i + v_{i+1})$ from rest without artificial low-speed bias (using `min_integration_speed` solely when both endpoints are identically zero).
 
+### 2.8 Multi-Circle & Oriented Bounding Box Vehicle Footprints (`VehicleFootprint`)
+- **Gap in baseline**: Approximating an elongated car with a single rear-axle circle of diameter $1.5 W$ (or a circumscribing circle) is overly conservative in narrow corridors and tight parking bays.
+- **Enhancement**: `VehicleFootprint` adds `MultiCircle` (with `VehicleFootprint::from_rectangle(length, width, rear_overhang, num_circles)` computing exact minimal-radius overlapping disks) and `OrientedBox` (exact perimeter edges + inscribed core capsule + strictly interior corner-fill disks). `SplineCollisionExt` evaluates oriented footprints along `try_for_each_clamped_turn_arc_pose` and `CubicBSpline::heading(u)` with zero heap allocations, accounting for backward goal-tree edge orientation so asymmetric front/rear overhangs always face true travel direction.
+
 ---
 
 ## 3. Decoupled Map Architecture & Sensor Ingestion (`crate::map`)
@@ -73,7 +77,7 @@ To support embedded robotics stacks where perception and motion planning run as 
 1. **Strict Dependency Direction (`crate::plan -> crate::map -> crate::geometry / crate::kdtree`)**:
    - `crate::map` has **zero imports** from `crate::plan`, `crate::vehicle`, or `crate::rng`.
    - `CollisionMap` exposes only geometric/spatial predicates (`is_point_free`, `is_segment_free`, `is_polyline_free`, `bounds`).
-   - Spline-specific collision checks (`is_turn_arc_free`, `is_clamped_turn_arc_free`, `is_spline_free`) live in `crate::plan::SplineCollisionExt`, implemented generically for `T: CollisionMap + ?Sized`.
+   - Spline-specific collision checks (`is_turn_arc_free`, `is_clamped_turn_arc_free`, `is_spline_free`, `is_pose_footprint_free`, `is_spline_footprint_free`) live in `crate::plan::SplineCollisionExt`, implemented generically for `T: CollisionMap + ?Sized`.
 
 2. **Uniform Sensor-to-Map Ingestion (`crate::map::sensor`)**:
    - **`MapInput` trait**: Any external perception source implements `for_each_obstacle_point(&self, f: &mut dyn FnMut(Vec2))` (and optionally overrides `apply_to_grid` for free-space ray clearing) to populate `OccupancyGrid2D`, `PointCloud2D`, or `PointObstacleMap` uniformly.
@@ -87,7 +91,7 @@ To support embedded robotics stacks where perception and motion planning run as 
 
 | Concern | Implementation Strategy |
 | --- | --- |
-| **Hot-loop heap allocations** | `SplineCollisionExt::is_clamped_turn_arc_free`, `is_turn_arc_free`, `is_spline_free`, `CubicBSpline::curvature_energy`, `KdTree2D::any_within_radius`, `KdTree2D::any_within_segment`, and `OccupancyGrid2D::raytrace_ray` all execute with **zero heap allocations**. |
+| **Hot-loop heap allocations** | `SplineCollisionExt::is_clamped_turn_arc_free`, `is_clamped_turn_arc_footprint_free`, `is_turn_arc_free`, `is_spline_free`, `is_spline_footprint_free`, `CubicBSpline::curvature_energy`, `KdTree2D::any_within_radius`, `KdTree2D::any_within_segment`, and `OccupancyGrid2D::raytrace_ray` all execute with **zero heap allocations**. |
 | **Periodic sensor refresh** | `OccupancyGrid2D` retains its internal `inflated_cells` buffer and Euclidean disk `inflation_offsets` across `clear()` and live `apply_input()` updates, achieving **zero steady-state allocations** in periodic 10–50 Hz LIDAR update loops. `precompute_inflation_into` also supports caller-managed double-buffered ping-pong memory. |
 | **Bounded ray-tracing work** | `OccupancyGrid2D::raytrace_ray` applies Liang–Barsky slab clipping against the grid AABB before stepping with integer Bresenham, strictly bounding loop iterations to `<= width + height` even if an untrusted range reading lies kilometers outside the grid. |
 | **Untrusted sensor hardening** | `LidarScan2DRef`, `LidarScan2D`, `PointCloud2D`, `OccupancyGrid2D::world_to_cell`, and all `CollisionMap` implementations guard against `NaN`, `+/-inf`, negative ranges/radii, empty slices, and inverted scan metadata without panicking (failing safe as colliding on corrupted query poses). |
@@ -97,11 +101,10 @@ To support embedded robotics stacks where perception and motion planning run as 
 
 ## 5. Future Enhancement Roadmap
 
-Ideas intentionally left outside v0.1 to keep the core crate lean, which fit cleanly onto the decoupled `map` / `plan` boundaries:
+Remaining roadmap items scheduled in this stacked PR series:
 
-1. **Multi-Circle / Oriented Bounding Box Vehicle Footprint**: Evaluate 2–3 overlapping circles along `spline.heading(u)` for tight parking bays and narrow lanes.
-2. **Reverse / Cusp Maneuvers (Reeds–Shepp Style)**: Support gear-change cusp nodes where speed reaches `0` and the vehicle switches between forward and reverse cubic B-spline segments.
-3. **Full Tree Rewiring (Nonholonomic Bi-RRT\*)**: Extend local parent selection to full subtree rewiring when curvature feasibility is preserved across all child edges.
-4. **Quintic ($p = 5$, $C^3$/$C^4$) B-Spline Support**: Guarantee continuous curvature derivative $dk/ds$ analytically.
-5. **Log-Odds Probabilistic `OccupancyGrid2D` & Incremental Replanning (ERRT / RRT-X)**: Add log-odds Bayesian cell updates for noisy LIDAR sensors and incrementally prune invalidated RRT subtrees on map updates.
-6. **`no_std` + `alloc` Support & Optional `serde` / SVG Feature Flags**: Gate `std`-only error traits and serialization/visualization behind Cargo feature flags for bare-metal Cortex-M / RISC-V flight and rover controllers.
+1. **Full Tree Rewiring (Nonholonomic Bi-RRT\*)**: Extend local parent selection to full subtree rewiring when curvature feasibility is preserved across all child edges.
+2. **Quintic ($p = 5$, $C^3$/$C^4$) B-Spline Support**: Guarantee continuous curvature derivative $dk/ds$ analytically.
+3. **Reverse / Cusp Maneuvers (Reeds–Shepp Style)**: Support gear-change cusp nodes where speed reaches `0` and the vehicle switches between forward and reverse cubic B-spline segments.
+4. **Log-Odds Probabilistic `OccupancyGrid2D` & Incremental Replanning (ERRT / RRT-X)**: Add log-odds Bayesian cell updates for noisy LIDAR sensors and incrementally prune invalidated RRT subtrees on map updates.
+5. **`no_std` + `alloc` Support & Optional `serde` / SVG Feature Flags**: Gate `std`-only error traits and serialization/visualization behind Cargo feature flags for bare-metal Cortex-M / RISC-V flight and rover controllers.

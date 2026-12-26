@@ -492,6 +492,61 @@ where
     true
 }
 
+/// Streams `(position, heading)` poses along the exact 5-point cubic B-spline turning arc
+/// for `(prev, corner, next)` under the specified [`TurnArcClamping`] configuration with
+/// **zero heap allocations**.
+///
+/// Heading is computed from the exact analytical first derivative `c'(u)` on the stack,
+/// enabling oriented multi-circle and OBB vehicle footprint checks along curved turns.
+#[must_use]
+pub fn try_for_each_clamped_turn_arc_pose<F>(
+    prev: Vec2,
+    corner: Vec2,
+    next: Vec2,
+    clamping: TurnArcClamping,
+    samples_per_span: usize,
+    mut f: F,
+) -> bool
+where
+    F: FnMut(crate::geometry::Pose2D) -> bool,
+{
+    let m1 = prev.midpoint(corner);
+    let m2 = corner.midpoint(next);
+    let pts = [prev, m1, corner, m2, next];
+    let (knots, u_start, u_end) = match clamping {
+        TurnArcClamping::Uniform => ([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], 3.0, 5.0),
+        TurnArcClamping::StartClamped => ([0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0], 0.0, 2.0),
+        TurnArcClamping::EndClamped => ([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0, 5.0, 5.0], 3.0, 5.0),
+        TurnArcClamping::BothClamped => ([0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0], 0.0, 1.0),
+    };
+    let mut d1_pts = [Vec2::new(0.0, 0.0); 4];
+    for i in 0..4 {
+        let denom: f64 = knots[i + 4] - knots[i + 1];
+        if denom.abs() > 1e-15 {
+            d1_pts[i] = (pts[i + 1] - pts[i]) * (3.0 / denom);
+        }
+    }
+    let d1_knots = &knots[1..8];
+    let steps = samples_per_span.max(2);
+    let total = 2 * steps;
+    let u_span = u_end - u_start;
+    let fallback_heading = (next - prev).angle();
+    for i in 0..=total {
+        let u = u_start + u_span * (i as f64 / total as f64);
+        let pos = de_boor_eval(&pts, &knots, 3, u);
+        let vel = de_boor_eval(&d1_pts, d1_knots, 2, u);
+        let theta = if vel.norm_sq() > 1e-18 {
+            vel.angle()
+        } else {
+            fallback_heading
+        };
+        if !f(crate::geometry::Pose2D::new(pos.x, pos.y, theta)) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Visits every point along the exact 5-point cubic B-spline turning arc for `(prev, corner, next)`
 /// under the specified [`TurnArcClamping`] configuration with **zero heap allocations**.
 pub fn for_each_clamped_turn_arc_point<F>(

@@ -65,12 +65,13 @@ pub use plan::{
     clamped_uniform_knots, curvature_eq6, curvature_uniform_span1, for_each_clamped_turn_arc_point,
     generate_velocity_profile, insert_midpoints, peak_curvature, sample_clamped_turn_arc,
     sample_local_turn_arc, segment_peak_curvature, solve_min_interior_angle,
-    try_for_each_clamped_turn_arc_point, BSplineRrtPlanner, CubicBSpline, CurvatureBoundMode,
-    PlanError, PlanResult, PlanStats, PlannerConfig, SplineCollisionExt, SplineSample, Trajectory,
-    TrajectoryPoint, TurnArcClamping, VelocityProfileConfig,
+    try_for_each_clamped_turn_arc_point, try_for_each_clamped_turn_arc_pose, BSplineRrtPlanner,
+    CubicBSpline, CurvatureBoundMode, PlanError, PlanResult, PlanStats, PlannerConfig,
+    SplineCollisionExt, SplineSample, Trajectory, TrajectoryPoint, TurnArcClamping,
+    VelocityProfileConfig,
 };
 pub use rng::Rng;
-pub use vehicle::BicycleModel;
+pub use vehicle::{BicycleModel, FootprintCircle, VehicleFootprint, MAX_FOOTPRINT_CIRCLES};
 
 /// Backwards-compatible alias for [`CollisionMap`].
 pub use map::CollisionMap as CollisionChecker;
