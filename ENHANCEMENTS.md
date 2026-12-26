@@ -76,6 +76,10 @@ which matches exact De Boor curvature to full `f64` precision across all $(L, r,
 - **Gap in baseline**: Cubic ($p = 3$, $C^2$) B-splines have continuous curvature $k(s)$ but piecewise-constant jumps in third derivative $c'''(u)$ and curvature derivative $dk/ds$ at interior knots.
 - **Enhancement**: Added `QuinticBSpline` (`DEGREE = 5`, generalized stack-allocated De Boor for `degree <= 5`) with `insert_quintic_subdivisions` (providing 4 collinear boundary control points so $k(0) = dk/ds(0) = k(1) = dk/ds(1) = 0$), analytical `jerk(u)` and continuous `curvature_rate_ds(u)` across every interior knot, `PlanResult::to_quintic_spline()`, zero-alloc `SplineCollisionExt::is_quintic_spline_footprint_free`, and `generate_quintic_velocity_profile`.
 
+### 2.11 Reverse & Cusp Maneuvers (`plan::cusp`)
+- **Gap in baseline**: Forward-only B-spline trees cannot plan parallel parking, reverse bay entry, or 3-point turns in spaces narrower than $2 \rho_{\min}$.
+- **Enhancement**: Added `CuspPlanner`, `MultiGearPlan`, `GearSegment`, `MotionDirection::{Forward, Reverse}`, and `MultiGearTrajectory` in `src/plan/cusp.rs`. Reverse segments plan cleanly via `VehicleFootprint::reversed()` (180° body-frame reflection so asymmetric overhangs remain exact at vehicle nose heading $\theta + \pi$) and inverted steering sign $\phi = \operatorname{atan}(-W k_{\text{travel}})$. Multi-gear trajectory generation strictly enforces zero velocity (`signed_speed == 0`) and optional shift dwell time at every cusp.
+
 ---
 
 ## 3. Decoupled Map Architecture & Sensor Ingestion (`crate::map`)
@@ -111,6 +115,5 @@ To support embedded robotics stacks where perception and motion planning run as 
 
 Remaining roadmap items scheduled in this stacked PR series:
 
-1. **Reverse / Cusp Maneuvers (Reeds–Shepp Style)**: Support gear-change cusp nodes where speed reaches `0` and the vehicle switches between forward and reverse cubic B-spline segments.
-2. **Log-Odds Probabilistic `OccupancyGrid2D` & Incremental Replanning (ERRT / RRT-X)**: Add log-odds Bayesian cell updates for noisy LIDAR sensors and incrementally prune invalidated RRT subtrees on map updates.
-3. **`no_std` + `alloc` Support & Optional `serde` / SVG Feature Flags**: Gate `std`-only error traits and serialization/visualization behind Cargo feature flags for bare-metal Cortex-M / RISC-V flight and rover controllers.
+1. **Log-Odds Probabilistic `OccupancyGrid2D` & Incremental Replanning (ERRT / RRT-X)**: Add log-odds Bayesian cell updates for noisy LIDAR sensors and incrementally prune invalidated RRT subtrees on map updates.
+2. **`no_std` + `alloc` Support & Optional `serde` / SVG Feature Flags**: Gate `std`-only error traits and serialization/visualization behind Cargo feature flags for bare-metal Cortex-M / RISC-V flight and rover controllers.

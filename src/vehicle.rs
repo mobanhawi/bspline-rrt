@@ -267,6 +267,32 @@ impl VehicleFootprint {
             pose.transform_point(Vec2::new(x0, hy)),
         ])
     }
+
+    /// Returns a 180-degree rotated copy of this footprint in the body frame so that
+    /// evaluating it along a reverse travel heading `theta + pi` places every disk or corner
+    /// at the exact same world coordinates as the original footprint at vehicle nose heading `theta`.
+    #[must_use]
+    pub fn reversed(&self) -> Self {
+        match *self {
+            Self::SingleCircle { radius } => Self::SingleCircle { radius },
+            Self::MultiCircle { mut circles, count } => {
+                for c in circles.iter_mut().take(count) {
+                    c.longitudinal_offset = -c.longitudinal_offset;
+                    c.lateral_offset = -c.lateral_offset;
+                }
+                Self::MultiCircle { circles, count }
+            }
+            Self::OrientedBox {
+                length,
+                width,
+                rear_overhang,
+            } => Self::OrientedBox {
+                length,
+                width,
+                rear_overhang: length - rear_overhang,
+            },
+        }
+    }
 }
 
 /// Front-wheel steered car-like vehicle modeled via the kinematic bicycle model.
