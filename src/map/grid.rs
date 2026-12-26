@@ -69,6 +69,38 @@ fn clip_segment_to_bounds(a: Vec2, b: Vec2, bounds: Bounds2D) -> Option<(f64, f6
     (t0 <= t1).then_some((t0, t1))
 }
 
+/// Bayesian log-odds parameters for probabilistic [`OccupancyGrid2D`] updates under noisy
+/// LIDAR or radar measurements.
+///
+/// Each cell maintains a clamped log-odds score `l in [l_min, l_max]` related to occupancy
+/// probability by `p = 1 / (1 + exp(-l))`, and is considered occupied in the binary collision
+/// layer whenever `l >= occupied_threshold`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LogOddsConfig {
+    /// Positive log-odds increment added when a sensor beam hits a cell (default: `+0.85`).
+    pub l_occ: f32,
+    /// Negative log-odds decrement added along free cells traversed by a beam (default: `-0.40`).
+    pub l_free: f32,
+    /// Minimum clamped log-odds value (default: `-3.5`, `p ~= 0.029`).
+    pub l_min: f32,
+    /// Maximum clamped log-odds value (default: `+3.5`, `p ~= 0.971`).
+    pub l_max: f32,
+    /// Binary occupancy threshold (default: `+0.40`, `p ~= 0.599`).
+    pub occupied_threshold: f32,
+}
+
+impl Default for LogOddsConfig {
+    fn default() -> Self {
+        Self {
+            l_occ: 0.85,
+            l_free: -0.40,
+            l_min: -3.5,
+            l_max: 3.5,
+            occupied_threshold: 0.40,
+        }
+    }
+}
+
 /// 2D occupancy grid map backend (suitable for 2D LIDAR / SLAM / radar costmaps).
 ///
 /// Cells are stored in row-major order (`index = row * width + col`) where:
@@ -88,6 +120,8 @@ pub struct OccupancyGrid2D {
     height: usize,
     /// Raw occupancy (`true` = occupied).
     cells: Vec<bool>,
+    /// Optional Bayesian log-odds buffer lazily enabled via [`Self::with_log_odds`].
+    log_odds: Option<(LogOddsConfig, Vec<f32>)>,
     /// Reusable pre-inflated occupancy buffer (`len == width * height` once initialized).
     inflated_cells: Vec<bool>,
     /// Radius for which `inflated_cells` is currently valid, or `None` if invalidated.
@@ -131,6 +165,7 @@ impl OccupancyGrid2D {
             width,
             height,
             cells,
+            log_odds: None,
             inflated_cells: Vec::new(),
             inflated_radius: None,
             inflation_offsets: Vec::new(),
@@ -312,11 +347,100 @@ impl OccupancyGrid2D {
         }
     }
 
-    /// Clears all cells to free (`false`) in place and invalidates the cached inflation layer,
-    /// retaining allocated buffer capacity for zero-allocation reuse.
+    /// Clears all cells to free (`false`) in place (and resets log-odds scores to `0.0` if enabled),
+    /// invalidating the cached inflation layer while retaining allocated buffer capacity for
+    /// zero-allocation reuse.
     pub fn clear(&mut self) {
         self.cells.fill(false);
+        if let Some((_, ref mut lo)) = self.log_odds {
+            lo.fill(0.0);
+        }
         self.inflated_radius = None;
+    }
+
+    /// Enables Bayesian log-odds occupancy tracking with `config`, initializing log-odds scores
+    /// from the current binary `cells` (`occupied_threshold` for occupied, `0.0` for free).
+    pub fn enable_log_odds(&mut self, config: LogOddsConfig) {
+        let mut lo = vec![0.0f32; self.width * self.height];
+        for (dst, &occ) in lo.iter_mut().zip(self.cells.iter()) {
+            if occ {
+                *dst = config.occupied_threshold.clamp(config.l_min, config.l_max);
+            }
+        }
+        self.log_odds = Some((config, lo));
+    }
+
+    /// Builder-style helper enabling Bayesian log-odds tracking with `config`.
+    #[must_use]
+    pub fn with_log_odds(mut self, config: LogOddsConfig) -> Self {
+        self.enable_log_odds(config);
+        self
+    }
+
+    /// Returns the active [`LogOddsConfig`] if log-odds mode is enabled.
+    #[inline]
+    #[must_use]
+    pub fn log_odds_config(&self) -> Option<LogOddsConfig> {
+        self.log_odds.as_ref().map(|(cfg, _)| *cfg)
+    }
+
+    /// Returns the log-odds score of cell `(col, row)`, or `0.0` if out of bounds or disabled.
+    #[inline]
+    #[must_use]
+    pub fn cell_log_odds(&self, col: usize, row: usize) -> f32 {
+        if col >= self.width || row >= self.height {
+            return 0.0;
+        }
+        self.log_odds
+            .as_ref()
+            .map_or(0.0, |(_, lo)| lo[row * self.width + col])
+    }
+
+    /// Returns the posterior occupancy probability `p = 1 / (1 + exp(-l))` of cell `(col, row)`
+    /// (defaults to `1.0` / `0.0` from binary occupancy when log-odds mode is disabled).
+    #[inline]
+    #[must_use]
+    pub fn cell_probability(&self, col: usize, row: usize) -> f64 {
+        if col >= self.width || row >= self.height {
+            return if self.out_of_bounds_occupied {
+                1.0
+            } else {
+                0.0
+            };
+        }
+        match &self.log_odds {
+            Some((_, lo)) => {
+                let l = f64::from(lo[row * self.width + col]);
+                1.0 / (1.0 + (-l).exp())
+            }
+            None => {
+                if self.cells[row * self.width + col] {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+        }
+    }
+
+    /// Applies a single Bayesian log-odds delta to cell `(col, row)`, clamping to `[l_min, l_max]`
+    /// and updating the binary occupancy flag from `occupied_threshold`.
+    ///
+    /// Lazily initializes log-odds with [`LogOddsConfig::default`] if not yet enabled.
+    pub fn update_cell_log_odds(&mut self, col: usize, row: usize, delta: f32) {
+        if col >= self.width || row >= self.height || !delta.is_finite() {
+            return;
+        }
+        if self.log_odds.is_none() {
+            self.enable_log_odds(LogOddsConfig::default());
+        }
+        if let Some((cfg, ref mut lo)) = self.log_odds {
+            let idx = row * self.width + col;
+            let updated = (lo[idx] + delta).clamp(cfg.l_min, cfg.l_max);
+            lo[idx] = updated;
+            self.cells[idx] = updated >= cfg.occupied_threshold;
+            self.inflated_radius = None;
+        }
     }
 
     /// Marks cell `(col, row)` as occupied or free. Invalidates any cached inflation layer.
@@ -417,6 +541,117 @@ impl OccupancyGrid2D {
             self.cells[hr * self.width + hc] = true;
         }
         self.inflated_radius = None;
+    }
+
+    /// Traces a sensor ray from `origin` to `end` applying Bayesian log-odds updates with zero
+    /// heap allocations: intermediate cells receive `l_free`, and the endpoint cell (when
+    /// `mark_hit == true` and inside bounds) receives `l_occ`.
+    ///
+    /// Lazily enables log-odds with [`LogOddsConfig::default`] if not yet enabled.
+    pub fn raytrace_log_odds(&mut self, origin: Vec2, end: Vec2, mark_hit: bool) {
+        if !origin.is_finite() || !end.is_finite() {
+            return;
+        }
+        if self.log_odds.is_none() {
+            self.enable_log_odds(LogOddsConfig::default());
+        }
+
+        let hit_cell = if mark_hit {
+            self.world_to_cell(end)
+        } else {
+            None
+        };
+
+        let Some((t0, t1)) = clip_segment_to_bounds(origin, end, self.bounds()) else {
+            return;
+        };
+        let p_enter = origin.lerp(end, t0);
+        let p_exit = origin.lerp(end, t1);
+        if (t1 - t0).abs() <= 1e-15 && self.world_to_cell(p_enter).is_none() {
+            return;
+        }
+
+        let (x0, y0) = self.world_to_clamped_cell(p_enter);
+        let (x1, y1) = self.world_to_clamped_cell(p_exit);
+
+        let Some((cfg, ref mut lo)) = self.log_odds else {
+            return;
+        };
+
+        let mut x = x0 as isize;
+        let mut y = y0 as isize;
+        let tx = x1 as isize;
+        let ty = y1 as isize;
+        let dx = (tx - x).abs();
+        let sx = if x < tx { 1 } else { -1 };
+        let dy = -(ty - y).abs();
+        let sy = if y < ty { 1 } else { -1 };
+        let mut err = dx + dy;
+
+        let mut hit_updated = false;
+        loop {
+            let cell = (x as usize, y as usize);
+            let idx = cell.1 * self.width + cell.0;
+            let delta = if hit_cell == Some(cell) {
+                hit_updated = true;
+                cfg.l_occ
+            } else {
+                cfg.l_free
+            };
+            let updated = (lo[idx] + delta).clamp(cfg.l_min, cfg.l_max);
+            lo[idx] = updated;
+            self.cells[idx] = updated >= cfg.occupied_threshold;
+            if x == tx && y == ty {
+                break;
+            }
+            let e2 = 2 * err;
+            if e2 >= dy && x != tx {
+                err += dy;
+                x += sx;
+            }
+            if e2 <= dx && y != ty {
+                err += dx;
+                y += sy;
+            }
+        }
+
+        if let Some((hc, hr)) = hit_cell {
+            if !hit_updated {
+                let idx = hr * self.width + hc;
+                let updated = (lo[idx] + cfg.l_occ).clamp(cfg.l_min, cfg.l_max);
+                lo[idx] = updated;
+                self.cells[idx] = updated >= cfg.occupied_threshold;
+            }
+        }
+        self.inflated_radius = None;
+    }
+
+    /// Integrates a 2D LIDAR scan into this occupancy grid using Bayesian log-odds updates
+    /// (filtering out transient single-frame sensor outliers while tracking dynamic obstacles).
+    pub fn apply_lidar_scan_log_odds(&mut self, scan: &super::sensor::LidarScan2DRef<'_>) {
+        if !scan.sensor_pose.is_finite()
+            || !scan.angle_min.is_finite()
+            || !scan.angle_increment.is_finite()
+            || !scan.range_min.is_finite()
+            || !scan.range_max.is_finite()
+            || scan.range_min < 0.0
+            || scan.range_max <= scan.range_min
+        {
+            return;
+        }
+        let origin = scan.sensor_pose.position();
+        for (i, &range) in scan.ranges.iter().enumerate() {
+            let local_angle = scan.angle_min + i as f64 * scan.angle_increment;
+            let world_angle = scan.sensor_pose.theta + local_angle;
+            let dir = Vec2::from_angle(world_angle);
+            if range.is_finite() && range >= scan.range_min && range <= scan.range_max {
+                let hit = origin + dir * range;
+                self.raytrace_log_odds(origin, hit, true);
+            } else if range.is_infinite() && range.is_sign_positive() {
+                let max_end = origin + dir * scan.range_max;
+                self.raytrace_log_odds(origin, max_end, false);
+            }
+        }
     }
 
     #[inline]
@@ -813,5 +1048,50 @@ mod tests {
         assert_eq!(grid.world_to_cell(Vec2::new(1.5, f64::INFINITY)), None);
         assert!(!grid.is_point_free(Vec2::new(f64::NAN, 2.5), 0.5));
         assert!(!grid.is_segment_free(Vec2::new(1.5, 2.5), Vec2::new(f64::NAN, 2.5), 0.5));
+    }
+
+    #[test]
+    fn log_odds_bayesian_updates_clamp_threshold_and_clear() {
+        let cfg = LogOddsConfig {
+            l_occ: 0.85,
+            l_free: -0.45,
+            l_min: -3.0,
+            l_max: 3.0,
+            occupied_threshold: 1.0,
+        };
+        let mut grid =
+            OccupancyGrid2D::new_empty(Vec2::new(0.0, 0.0), 1.0, 10, 10).with_log_odds(cfg);
+        assert_eq!(grid.log_odds_config(), Some(cfg));
+        assert!((grid.cell_log_odds(5, 5) - 0.0).abs() < 1e-6);
+        assert!((grid.cell_probability(5, 5) - 0.5).abs() < 1e-6);
+
+        // Single spurious hit (0.85 < 1.0) must NOT mark the cell occupied.
+        grid.raytrace_log_odds(Vec2::new(0.5, 5.5), Vec2::new(5.5, 5.5), true);
+        assert!(!grid.is_cell_occupied(5, 5));
+        assert!(grid.cell_probability(5, 5) > 0.65);
+        assert!(grid.cell_probability(2, 5) < 0.45);
+
+        // Second consistent hit pushes log-odds to 1.70 >= 1.0 -> occupied.
+        grid.raytrace_log_odds(Vec2::new(0.5, 5.5), Vec2::new(5.5, 5.5), true);
+        assert!(grid.is_cell_occupied(5, 5));
+
+        // Repeated hits saturate cleanly at l_max.
+        for _ in 0..10 {
+            grid.raytrace_log_odds(Vec2::new(0.5, 5.5), Vec2::new(5.5, 5.5), true);
+        }
+        assert!((grid.cell_log_odds(5, 5) - cfg.l_max).abs() < 1e-6);
+
+        // Free rays seeing past the obstacle erode it back below threshold.
+        for _ in 0..10 {
+            grid.raytrace_log_odds(Vec2::new(0.5, 5.5), Vec2::new(9.5, 5.5), false);
+        }
+        assert!(!grid.is_cell_occupied(5, 5));
+        assert!(grid.cell_log_odds(5, 5) < 0.0);
+
+        // clear() resets log-odds to 0.0 while keeping log-odds enabled.
+        grid.clear();
+        assert_eq!(grid.log_odds_config(), Some(cfg));
+        assert!((grid.cell_log_odds(5, 5) - 0.0).abs() < 1e-6);
+        assert!(!grid.is_cell_occupied(5, 5));
     }
 }

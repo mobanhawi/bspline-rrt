@@ -20,7 +20,7 @@ pub mod sensor;
 pub mod shapes;
 
 pub use composite::CompositeMap;
-pub use grid::OccupancyGrid2D;
+pub use grid::{LogOddsConfig, OccupancyGrid2D};
 pub use sensor::{LidarScan2D, LidarScan2DRef, MapInput, PointCloud2D, PointObstacleMap};
 pub use shapes::{Box2D, Circle2D, ObstacleSet, Polygon2D};
 

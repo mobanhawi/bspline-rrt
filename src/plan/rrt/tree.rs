@@ -205,6 +205,77 @@ impl SearchTree {
         }
     }
 
+    /// Incrementally prunes every subtree rooted at an edge that fails `edge_valid(self, parent, child)`
+    /// (used during ERRT / RRT-X dynamic replanning when new obstacles appear).
+    ///
+    /// Preserves root `0`, compacts surviving connected nodes, updates parent/child adjacency lists,
+    /// rebuilds the synchronized [`KdTree2D`], and returns `(survived_nodes, pruned_nodes)`.
+    pub(super) fn prune_invalid<F>(&mut self, mut edge_valid: F) -> (usize, usize)
+    where
+        F: FnMut(&Self, usize, usize) -> bool,
+    {
+        let old_len = self.nodes.len();
+        if old_len <= 1 {
+            return (old_len, 0);
+        }
+
+        // BFS from root `0`, accepting each child only if its incoming edge and arc remain valid.
+        let mut keep = vec![false; old_len];
+        keep[0] = true;
+        let mut queue = std::collections::VecDeque::with_capacity(old_len);
+        queue.push_back(0usize);
+
+        while let Some(u) = queue.pop_front() {
+            let children_len = self.nodes[u].children.len();
+            for c_i in 0..children_len {
+                let v = self.nodes[u].children[c_i];
+                if !keep[v] && edge_valid(self, u, v) {
+                    keep[v] = true;
+                    queue.push_back(v);
+                }
+            }
+        }
+
+        let mut old_to_new = vec![None; old_len];
+        let mut new_nodes = Vec::with_capacity(old_len);
+        for (old_idx, &kept) in keep.iter().enumerate() {
+            if kept {
+                old_to_new[old_idx] = Some(new_nodes.len());
+                new_nodes.push(self.nodes[old_idx].clone());
+            }
+        }
+
+        let survived = new_nodes.len();
+        let pruned = old_len - survived;
+        let anchor_survived =
+            self.has_heading_anchor && old_to_new.get(1).copied().flatten() == Some(1);
+        self.has_heading_anchor = anchor_survived;
+
+        let mut new_kdtree = KdTree2D::new();
+        for (new_idx, node) in new_nodes.iter_mut().enumerate() {
+            node.parent = node.parent.and_then(|p| old_to_new[p]);
+            node.children.clear();
+            if new_idx == 0 {
+                node.expandable = !anchor_survived;
+            }
+        }
+        for child_idx in 1..survived {
+            if let Some(p) = new_nodes[child_idx].parent {
+                new_nodes[p].children.push(child_idx);
+            }
+        }
+        for (idx, node) in new_nodes.iter().enumerate() {
+            if node.expandable {
+                new_kdtree.insert(node.pose.position(), node.pose.theta, idx);
+            }
+        }
+        new_kdtree.rebuild();
+
+        self.nodes = new_nodes;
+        self.kdtree = new_kdtree;
+        (survived, pruned)
+    }
+
     /// Returns the incoming parent position of `idx` (or virtual parent if `idx` is root).
     #[inline]
     pub(super) fn parent_pos(&self, idx: usize) -> Vec2 {

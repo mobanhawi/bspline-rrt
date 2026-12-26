@@ -80,6 +80,17 @@ which matches exact De Boor curvature to full `f64` precision across all $(L, r,
 - **Gap in baseline**: Forward-only B-spline trees cannot plan parallel parking, reverse bay entry, or 3-point turns in spaces narrower than $2 \rho_{\min}$.
 - **Enhancement**: Added `CuspPlanner`, `MultiGearPlan`, `GearSegment`, `MotionDirection::{Forward, Reverse}`, and `MultiGearTrajectory` in `src/plan/cusp.rs`. Reverse segments plan cleanly via `VehicleFootprint::reversed()` (180° body-frame reflection so asymmetric overhangs remain exact at vehicle nose heading $\theta + \pi$) and inverted steering sign $\phi = \operatorname{atan}(-W k_{\text{travel}})$. Multi-gear trajectory generation strictly enforces zero velocity (`signed_speed == 0`) and optional shift dwell time at every cusp.
 
+### 2.12 Bayesian Log-Odds Probabilistic Occupancy Grid (`LogOddsConfig`)
+- **Gap in baseline**: Hard binary ray-clearing flips cells immediately on a single spurious LIDAR return or specular outlier.
+- **Enhancement**: `OccupancyGrid2D` supports optional lazy Bayesian log-odds tracking via `with_log_odds` / `enable_log_odds`, `raytrace_log_odds` (zero-allocation Liang–Barsky + Bresenham), and `apply_lidar_scan_log_odds`. Transient single-frame noise stays below `occupied_threshold` while persistent obstacles converge smoothly and clear cleanly when free-space rays pass through vacated cells, synchronizing automatically with `CollisionMap` queries and cached Euclidean inflation.
+
+### 2.13 Incremental Replanning (`ReplanSession` — ERRT + Subtree Pruning)
+- **Gap in baseline**: Dynamic obstacle updates forced discarding both bidirectional search trees and replanning from scratch on every map tick.
+- **Enhancement**: Added `ReplanSession` and `ReplanResult` (`src/plan/rrt/replan.rs`) plus `SearchTree::prune_invalid` (`src/plan/rrt/tree.rs`):
+  - **Fast-path reuse**: If the current `C^2` spline remains collision-free in the updated map, returns immediately with zero iterations (`reused_existing_plan = true`).
+  - **Incremental subtree pruning**: BFS from each tree root retains all collision-free connected branches, compacts surviving nodes, preserves heading anchors, and rebuilds synchronized `KdTree2D` indices.
+  - **Warm-started repair & receding horizon**: Attempts immediate reconnection between surviving trees before growing with an ERRT waypoint-cache bias (`with_waypoint_cache_bias`), and supports `update_start` / `update_goal` to keep the opposite tree and waypoint cache alive as the vehicle progresses.
+
 ---
 
 ## 3. Decoupled Map Architecture & Sensor Ingestion (`crate::map`)
@@ -93,7 +104,7 @@ To support embedded robotics stacks where perception and motion planning run as 
 
 2. **Uniform Sensor-to-Map Ingestion (`crate::map::sensor`)**:
    - **`MapInput` trait**: Any external perception source implements `for_each_obstacle_point(&self, f: &mut dyn FnMut(Vec2))` (and optionally overrides `apply_to_grid` for free-space ray clearing) to populate `OccupancyGrid2D`, `PointCloud2D`, or `PointObstacleMap` uniformly.
-   - **`LidarScan2D` & Zero-Copy `LidarScan2DRef<'a>`**: Projects 2D polar range scans from an arbitrary sensor mounting `Pose2D` into world space. `LidarScan2DRef<'a>` borrows `&'a [f64]` directly from static/DMA ring buffers with zero copying. Supports both hit-only insertion and free-space ray clearing (`clear_free_rays`), handling ROS-style `+inf` max-range no-returns.
+   - **`LidarScan2D` & Zero-Copy `LidarScan2DRef<'a>`**: Projects 2D polar range scans from an arbitrary sensor mounting `Pose2D` into world space. `LidarScan2DRef<'a>` borrows `&'a [f64]` directly from static/DMA ring buffers with zero copying. Supports binary hit/clear updates (`clear_free_rays`) as well as Bayesian log-odds integration (`OccupancyGrid2D::apply_lidar_scan_log_odds`), handling ROS-style `+inf` max-range no-returns.
    - **`PointCloud2D` & Grid-Free `PointObstacleMap`**: Allows planning directly on LIDAR, radar, or stereo-depth obstacle clouds via a balanced `KdTree2D` without allocating a raster grid.
    - **`CompositeMap`**: Fuses heterogeneous `CollisionMap` layers (e.g., live LIDAR `OccupancyGrid2D` + static HD-map `ObstacleSet` keep-out polygons).
 
@@ -103,17 +114,17 @@ To support embedded robotics stacks where perception and motion planning run as 
 
 | Concern | Implementation Strategy |
 | --- | --- |
-| **Hot-loop heap allocations** | `SplineCollisionExt::is_clamped_turn_arc_free`, `is_clamped_turn_arc_footprint_free`, `is_turn_arc_free`, `is_spline_free`, `is_spline_footprint_free`, `is_quintic_spline_footprint_free`, `CubicBSpline::curvature_energy`, `QuinticBSpline::curvature_energy`, `KdTree2D::any_within_radius`, `KdTree2D::any_within_segment`, and `OccupancyGrid2D::raytrace_ray` all execute with **zero heap allocations**. |
-| **Periodic sensor refresh** | `OccupancyGrid2D` retains its internal `inflated_cells` buffer and Euclidean disk `inflation_offsets` across `clear()` and live `apply_input()` updates, achieving **zero steady-state allocations** in periodic 10–50 Hz LIDAR update loops. `precompute_inflation_into` also supports caller-managed double-buffered ping-pong memory. |
-| **Bounded ray-tracing work** | `OccupancyGrid2D::raytrace_ray` applies Liang–Barsky slab clipping against the grid AABB before stepping with integer Bresenham, strictly bounding loop iterations to `<= width + height` even if an untrusted range reading lies kilometers outside the grid. |
+| **Hot-loop heap allocations** | `SplineCollisionExt::is_clamped_turn_arc_free`, `is_clamped_turn_arc_footprint_free`, `is_turn_arc_free`, `is_spline_free`, `is_spline_footprint_free`, `is_quintic_spline_footprint_free`, `CubicBSpline::curvature_energy`, `QuinticBSpline::curvature_energy`, `KdTree2D::any_within_radius`, `KdTree2D::any_within_segment`, `OccupancyGrid2D::raytrace_ray`, and `OccupancyGrid2D::raytrace_log_odds` all execute with **zero heap allocations**. |
+| **Periodic sensor refresh** | `OccupancyGrid2D` retains its internal `inflated_cells`, `log_odds`, and Euclidean disk `inflation_offsets` buffers across `clear()` and live `apply_input()` / `apply_lidar_scan_log_odds()` updates, achieving **zero steady-state allocations** in periodic 10–50 Hz LIDAR update loops. `precompute_inflation_into` also supports caller-managed double-buffered ping-pong memory. |
+| **Bounded ray-tracing work** | `OccupancyGrid2D::raytrace_ray` and `raytrace_log_odds` apply Liang–Barsky slab clipping against the grid AABB before stepping with integer Bresenham, strictly bounding loop iterations to `<= width + height` even if an untrusted range reading lies kilometers outside the grid. |
 | **Untrusted sensor hardening** | `LidarScan2DRef`, `LidarScan2D`, `PointCloud2D`, `OccupancyGrid2D::world_to_cell`, and all `CollisionMap` implementations guard against `NaN`, `+/-inf`, negative ranges/radii, empty slices, and inverted scan metadata without panicking (failing safe as colliding on corrupted query poses). |
-| **Determinism & zero deps** | Pure Rust `std`, deterministic `Xoshiro256++` PRNG seeded via `PlannerConfig::seed`, ensuring bit-for-bit reproducible trajectories for regression replay and SIL/HIL certification. |
+| **Determinism & zero deps** | Pure Rust, deterministic `Xoshiro256++` PRNG seeded via `PlannerConfig::seed`, ensuring bit-for-bit reproducible trajectories for regression replay and SIL/HIL certification. |
 
 ---
 
 ## 5. Future Enhancement Roadmap
 
-Remaining roadmap items scheduled in this stacked PR series:
+Remaining roadmap item scheduled in this stacked PR series:
 
-1. **Log-Odds Probabilistic `OccupancyGrid2D` & Incremental Replanning (ERRT / RRT-X)**: Add log-odds Bayesian cell updates for noisy LIDAR sensors and incrementally prune invalidated RRT subtrees on map updates.
-2. **`no_std` + `alloc` Support & Optional `serde` / SVG Feature Flags**: Gate `std`-only error traits and serialization/visualization behind Cargo feature flags for bare-metal Cortex-M / RISC-V flight and rover controllers.
+1. **`no_std` + `alloc` Support & Optional Visualization / Export Feature Flags**: Gate `std`-only conveniences behind Cargo feature flags (`default = ["std"]`, `svg`, `json`) for bare-metal Cortex-M / RISC-V flight and rover controllers and zero-dependency SVG / JSON export.
+
