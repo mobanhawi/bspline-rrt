@@ -1,7 +1,8 @@
 //! Incremental replanning session (ERRT waypoint cache + RRT-X-style subtree pruning)
 //! for dynamic environments where maps update continuously from live LIDAR/sensor feeds.
 
-use std::f64::consts::PI;
+use alloc::vec::Vec;
+use core::f64::consts::PI;
 
 use crate::geometry::{wrap_angle, Pose2D, Vec2};
 use crate::map::CollisionMap;

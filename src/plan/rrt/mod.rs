@@ -20,7 +20,7 @@ pub use config::PlannerConfig;
 pub use replan::{ReplanResult, ReplanSession};
 pub use result::{PlanError, PlanResult, PlanStats};
 
-use std::f64::consts::PI;
+use core::f64::consts::PI;
 
 use crate::geometry::{interior_angle, wrap_angle, Pose2D, Vec2};
 use crate::map::CollisionMap;

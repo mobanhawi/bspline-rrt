@@ -91,6 +91,14 @@ which matches exact De Boor curvature to full `f64` precision across all $(L, r,
   - **Incremental subtree pruning**: BFS from each tree root retains all collision-free connected branches, compacts surviving nodes, preserves heading anchors, and rebuilds synchronized `KdTree2D` indices.
   - **Warm-started repair & receding horizon**: Attempts immediate reconnection between surviving trees before growing with an ERRT waypoint-cache bias (`with_waypoint_cache_bias`), and supports `update_start` / `update_goal` to keep the opposite tree and waypoint cache alive as the vehicle progresses.
 
+### 2.14 `#![no_std]` + `alloc` Support & Optional Zero-Dependency `svg` / `json` Exporters
+- **Gap in baseline**: Embedded Cortex-M / RISC-V controllers and WASM targets without `std` could not compile the crate, and debugging/visualization required ad-hoc plotting scripts.
+- **Enhancement**:
+  - **Cargo feature flags**: `default = ["std"]`, `std`, `svg`, and `json` — still **zero external dependencies**.
+  - **True `no_std` + `alloc`**: Enabled `#![cfg_attr(not(feature = "std"), no_std)]` with `extern crate alloc;`, `core::error::Error` for `PlanError`, and a pure-Rust IEEE-754 `f64` math fallback module (`src/math.rs`, accurate to `< 1e-14` vs `std`) compiled solely when `not(feature = "std")`.
+  - **Zero-dependency `svg` module (`feature = "svg"`)**: `SvgRenderer`, `SvgConfig`, `render_plan_svg`, and `render_multi_gear_svg` emit standalone `<svg>` documents showing `ObstacleSet`, `OccupancyGrid2D` (with Bayesian log-odds opacity), cubic & quintic B-splines, multi-gear forward/reverse segments with cusp diamonds, and oriented `VehicleFootprint` outlines.
+  - **Zero-dependency `json` module (`feature = "json"`)**: `plan_result_to_json`, `trajectory_to_json`, `multi_gear_plan_to_json`, and `multi_gear_trajectory_to_json` emit deterministic RFC-8259 JSON telemetry strings compatible with both `std` and `no_std + alloc`.
+
 ---
 
 ## 3. Decoupled Map Architecture & Sensor Ingestion (`crate::map`)
@@ -114,17 +122,24 @@ To support embedded robotics stacks where perception and motion planning run as 
 
 | Concern | Implementation Strategy |
 | --- | --- |
+| **`#![no_std]` + `alloc` targets** | Disable default features (`--no-default-features`) to compile without `std`, using `core::error::Error`, `alloc`, and the built-in zero-dependency IEEE-754 `f64` software math fallback (`src/math.rs`). Both `svg` and `json` features work in `no_std + alloc` too. |
 | **Hot-loop heap allocations** | `SplineCollisionExt::is_clamped_turn_arc_free`, `is_clamped_turn_arc_footprint_free`, `is_turn_arc_free`, `is_spline_free`, `is_spline_footprint_free`, `is_quintic_spline_footprint_free`, `CubicBSpline::curvature_energy`, `QuinticBSpline::curvature_energy`, `KdTree2D::any_within_radius`, `KdTree2D::any_within_segment`, `OccupancyGrid2D::raytrace_ray`, and `OccupancyGrid2D::raytrace_log_odds` all execute with **zero heap allocations**. |
 | **Periodic sensor refresh** | `OccupancyGrid2D` retains its internal `inflated_cells`, `log_odds`, and Euclidean disk `inflation_offsets` buffers across `clear()` and live `apply_input()` / `apply_lidar_scan_log_odds()` updates, achieving **zero steady-state allocations** in periodic 10–50 Hz LIDAR update loops. `precompute_inflation_into` also supports caller-managed double-buffered ping-pong memory. |
 | **Bounded ray-tracing work** | `OccupancyGrid2D::raytrace_ray` and `raytrace_log_odds` apply Liang–Barsky slab clipping against the grid AABB before stepping with integer Bresenham, strictly bounding loop iterations to `<= width + height` even if an untrusted range reading lies kilometers outside the grid. |
 | **Untrusted sensor hardening** | `LidarScan2DRef`, `LidarScan2D`, `PointCloud2D`, `OccupancyGrid2D::world_to_cell`, and all `CollisionMap` implementations guard against `NaN`, `+/-inf`, negative ranges/radii, empty slices, and inverted scan metadata without panicking (failing safe as colliding on corrupted query poses). |
-| **Determinism & zero deps** | Pure Rust, deterministic `Xoshiro256++` PRNG seeded via `PlannerConfig::seed`, ensuring bit-for-bit reproducible trajectories for regression replay and SIL/HIL certification. |
+| **Determinism & zero deps** | Pure Rust (`std` or `no_std + alloc`), zero external crates, deterministic `Xoshiro256++` PRNG seeded via `PlannerConfig::seed`, ensuring bit-for-bit reproducible trajectories for regression replay and SIL/HIL certification. |
 
 ---
 
-## 5. Future Enhancement Roadmap
+## 5. Roadmap Status
 
-Remaining roadmap item scheduled in this stacked PR series:
+All 6 planned roadmap enhancements have been implemented:
 
-1. **`no_std` + `alloc` Support & Optional Visualization / Export Feature Flags**: Gate `std`-only conveniences behind Cargo feature flags (`default = ["std"]`, `svg`, `json`) for bare-metal Cortex-M / RISC-V flight and rover controllers and zero-dependency SVG / JSON export.
+- [x] **Multi-Circle & Oriented Bounding Box Footprints** (`VehicleFootprint::{MultiCircle, OrientedBox}`, `VehicleFootprint::from_rectangle`)
+- [x] **Full Nonholonomic Bi-RRT\* Tree Rewiring** (`PlannerConfig::{enable_rewiring, rewire_max_neighbors}`, `SearchTree::rewire_node`)
+- [x] **Quintic ($p = 5$, $C^4$) B-Spline Support** (`QuinticBSpline`, `PlanResult::to_quintic_spline`, `generate_quintic_velocity_profile`)
+- [x] **Reverse & Cusp Maneuvers** (`CuspPlanner`, `MultiGearPlan`, `MultiGearTrajectory`, `VehicleFootprint::reversed`)
+- [x] **Log-Odds Probabilistic `OccupancyGrid2D` & Incremental Replanning** (`LogOddsConfig`, `raytrace_log_odds`, `ReplanSession`, `SearchTree::prune_invalid`)
+- [x] **`#![no_std]` + `alloc` Support & Optional Zero-Dependency `svg` / `json` Feature Flags** (`default = ["std"]`, `svg`, `json`)
+
 

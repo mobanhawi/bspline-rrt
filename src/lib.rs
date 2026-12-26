@@ -46,13 +46,23 @@
 //! assert!(trajectory.total_time() > 0.0);
 //! ```
 
+#![cfg_attr(not(feature = "std"), no_std)]
 #![warn(missing_docs)]
 
+extern crate alloc;
+
+#[cfg(any(not(feature = "std"), test))]
+mod math;
+
 pub mod geometry;
+#[cfg(feature = "json")]
+pub mod json;
 pub mod kdtree;
 pub mod map;
 pub mod plan;
 pub mod rng;
+#[cfg(feature = "svg")]
+pub mod svg;
 pub mod vehicle;
 
 pub use geometry::{angle_diff, interior_angle, wrap_angle, Bounds2D, Pose2D, Vec2};

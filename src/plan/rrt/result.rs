@@ -1,6 +1,7 @@
 //! Planning output types, diagnostics, and error definitions.
 
-use std::fmt;
+use alloc::vec::Vec;
+use core::fmt;
 
 use crate::geometry::Vec2;
 use crate::plan::bspline::CubicBSpline;
@@ -43,7 +44,7 @@ impl fmt::Display for PlanError {
     }
 }
 
-impl std::error::Error for PlanError {}
+impl core::error::Error for PlanError {}
 
 /// Diagnostics and metrics from a planning run.
 #[derive(Debug, Clone)]
@@ -140,6 +141,8 @@ impl CandidateSolution {
 
 #[cfg(test)]
 mod tests {
+    use alloc::string::ToString;
+
     use super::*;
 
     #[test]

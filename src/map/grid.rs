@@ -1,6 +1,12 @@
 //! 2D occupancy grid map backend with reusable-buffer Euclidean disk inflation and
 //! zero-allocation ray-traced live updates.
 
+use alloc::vec;
+use alloc::vec::Vec;
+
+#[cfg(all(not(feature = "std"), not(test)))]
+use crate::math::FloatExt;
+
 use crate::geometry::{Bounds2D, Vec2};
 
 use super::sensor::MapInput;

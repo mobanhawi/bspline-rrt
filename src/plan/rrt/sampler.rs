@@ -3,7 +3,10 @@
 //! - Bridge-test narrow-passage sampling
 //! - Uniform workspace sampling preserving Voronoi bias
 
-use std::f64::consts::PI;
+use core::f64::consts::PI;
+
+#[cfg(all(not(feature = "std"), not(test)))]
+use crate::math::FloatExt;
 
 use crate::geometry::{Pose2D, Vec2};
 use crate::rng::Rng;

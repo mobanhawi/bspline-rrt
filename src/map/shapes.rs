@@ -1,5 +1,7 @@
 //! Geometric obstacle primitives ([`Box2D`], [`Circle2D`], [`Polygon2D`]) and [`ObstacleSet`].
 
+use alloc::vec::Vec;
+
 use crate::geometry::{point_to_segment_dist_sq, segment_to_segment_dist_sq, Bounds2D, Vec2};
 
 use super::CollisionMap;
@@ -348,6 +350,8 @@ impl CollisionMap for ObstacleSet {
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec;
+
     use super::*;
 
     #[test]
@@ -361,7 +365,7 @@ mod tests {
         assert!(!bx.collides_point(Vec2::new(9.0 - 1e-6, 15.0), 1.0));
 
         // Corner grazing at exact distance r = 1.0 along 45-deg diagonal.
-        let diag = std::f64::consts::FRAC_1_SQRT_2;
+        let diag = core::f64::consts::FRAC_1_SQRT_2;
         assert!(bx.collides_point(Vec2::new(10.0 - diag + 1e-12, 10.0 - diag + 1e-12), 1.0));
         assert!(!bx.collides_point(Vec2::new(10.0 - diag - 1e-5, 10.0 - diag - 1e-5), 1.0));
 

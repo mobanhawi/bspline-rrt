@@ -12,7 +12,10 @@
 //!   both-ends-clamped). This guarantees that the final global `C^2` curve strictly satisfies
 //!   `|k(u)| <= k_max` at every `u in [0, 1]`.
 
-use std::f64::consts::PI;
+use core::f64::consts::PI;
+
+#[cfg(all(not(feature = "std"), not(test)))]
+use crate::math::FloatExt;
 
 use crate::geometry::{interior_angle, Vec2};
 
@@ -386,7 +389,8 @@ pub fn solve_min_interior_angle(l: f64, r: f64, k_max: f64, mode: CurvatureBound
 
 #[cfg(test)]
 mod tests {
-    use std::f64::consts::PI;
+    use alloc::vec::Vec;
+    use core::f64::consts::PI;
 
     use crate::plan::bspline::CubicBSpline;
 

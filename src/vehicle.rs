@@ -1,6 +1,9 @@
 //! Kinematic bicycle vehicle model (Section II-A of Elbanhawi, Simic & Jazar, 2015)
 //! and stack-allocated multi-circle / oriented-box vehicle footprint geometry.
 
+#[cfg(all(not(feature = "std"), not(test)))]
+use crate::math::FloatExt;
+
 use crate::geometry::{Pose2D, Vec2};
 
 /// Maximum number of body-frame collision disks supported in a stack-allocated
@@ -328,7 +331,7 @@ impl BicycleModel {
             "wheelbase must be finite and positive"
         );
         assert!(
-            max_steering_angle > 0.0 && max_steering_angle < std::f64::consts::FRAC_PI_2,
+            max_steering_angle > 0.0 && max_steering_angle < core::f64::consts::FRAC_PI_2,
             "max_steering_angle must be in (0, pi/2)"
         );
         let collision_radius = 0.75 * wheelbase;
@@ -447,7 +450,7 @@ impl Default for BicycleModel {
 
 #[cfg(test)]
 mod tests {
-    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+    use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
     use super::*;
 
