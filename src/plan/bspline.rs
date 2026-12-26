@@ -83,9 +83,9 @@ pub fn clamped_uniform_knots(num_control_points: usize, degree: usize) -> Vec<f6
 }
 
 /// Evaluates a B-spline of given `degree` at parameter `u` using De Boor's algorithm
-/// with zero heap allocations (supports `degree <= 3`).
+/// with zero heap allocations (supports `degree <= 5`).
 pub(crate) fn de_boor_eval(control_points: &[Vec2], knots: &[f64], degree: usize, u: f64) -> Vec2 {
-    debug_assert!(degree <= 3);
+    debug_assert!(degree <= 5);
     let n = control_points.len();
     debug_assert_eq!(knots.len(), n + degree + 1);
 
@@ -95,7 +95,7 @@ pub(crate) fn de_boor_eval(control_points: &[Vec2], knots: &[f64], degree: usize
 
     let k = find_knot_span(n, degree, u, knots);
 
-    let mut d = [Vec2::new(0.0, 0.0); 4];
+    let mut d = [Vec2::new(0.0, 0.0); 6];
     for j in 0..=degree {
         d[j] = control_points[k - degree + j];
     }
@@ -351,6 +351,281 @@ impl CubicBSpline {
             }
             prev_pos = pos;
             out.push(self.eval_with_position(u, s, pos));
+        }
+        out
+    }
+
+    /// Approximates total arc length (meters) using `num_samples` evaluations.
+    #[must_use]
+    pub fn arc_length(&self, num_samples: usize) -> f64 {
+        let n = num_samples.max(2);
+        let mut length = 0.0;
+        let mut prev = self.position(0.0);
+        for i in 1..n {
+            let u = i as f64 / (n - 1) as f64;
+            let curr = self.position(u);
+            length += prev.distance(curr);
+            prev = curr;
+        }
+        length
+    }
+
+    /// Computes maximum absolute curvature `max |k(u)|` across `num_samples` points.
+    #[must_use]
+    pub fn max_curvature(&self, num_samples: usize) -> f64 {
+        let n = num_samples.max(2);
+        let mut max_k = 0.0f64;
+        for i in 0..n {
+            let u = i as f64 / (n - 1) as f64;
+            max_k = max_k.max(self.curvature(u).abs());
+        }
+        max_k
+    }
+
+    /// Approximates integrated squared curvature energy `integral k(s)^2 ds` (1/m)
+    /// with zero heap allocations.
+    #[must_use]
+    pub fn curvature_energy(&self, num_samples: usize) -> f64 {
+        let n = num_samples.max(2);
+        let mut energy = 0.0;
+        let mut prev_pos = self.position(0.0);
+        let mut prev_k = self.curvature(0.0);
+        for i in 1..n {
+            let u = i as f64 / (n - 1) as f64;
+            let pos = self.position(u);
+            let k = self.curvature(u);
+            let ds = prev_pos.distance(pos);
+            energy += 0.5 * (prev_k * prev_k + k * k) * ds;
+            prev_pos = pos;
+            prev_k = k;
+        }
+        energy
+    }
+}
+
+/// Inserts subdivision control points along each waypoint leg suitable for a clamped quintic
+/// (`p = 5`, `C^4`) B-spline with exact terminal headings, zero terminal curvature, and zero
+/// terminal curvature derivative (`dk/ds = 0`).
+///
+/// For `K >= 3` waypoints, inserts 3 interior points on the first and last legs (ensuring 4
+/// collinear boundary control points on each end so `k(0) = k'(0) = k(1) = k'(1) = 0`) and 2
+/// interior points (`1/3`, `2/3`) on all middle legs.
+#[must_use]
+pub fn insert_quintic_subdivisions(waypoints: &[Vec2]) -> Vec<Vec2> {
+    match waypoints.len() {
+        0 => Vec::new(),
+        1 => vec![waypoints[0]],
+        2 => {
+            let a = waypoints[0];
+            let b = waypoints[1];
+            (0..=5).map(|i| a.lerp(b, i as f64 / 5.0)).collect()
+        }
+        k => {
+            let mut pts = Vec::with_capacity(3 * k + 2);
+            pts.push(waypoints[0]);
+            for (seg_idx, pair) in waypoints.windows(2).enumerate() {
+                let a = pair[0];
+                let b = pair[1];
+                if seg_idx == 0 || seg_idx + 2 == k {
+                    pts.push(a.lerp(b, 0.25));
+                    pts.push(a.lerp(b, 0.50));
+                    pts.push(a.lerp(b, 0.75));
+                } else {
+                    pts.push(a.lerp(b, 1.0 / 3.0));
+                    pts.push(a.lerp(b, 2.0 / 3.0));
+                }
+                pts.push(b);
+            }
+            pts
+        }
+    }
+}
+
+/// A single global clamped quintic (`p = 5`) `C^4`-continuous B-spline trajectory.
+///
+/// Unlike [`CubicBSpline`] (which is `C^2` with piecewise-constant jumps in `c'''(u)` and `dk/ds`
+/// at interior knots), a clamped quintic B-spline guarantees **analytically continuous curvature
+/// derivative `dk/ds` (smooth steering velocity) and finite steering jerk** across every knot.
+#[derive(Debug, Clone)]
+pub struct QuinticBSpline {
+    control_points: Vec<Vec2>,
+    knots: Vec<f64>,
+    d1_points: Vec<Vec2>,
+    d1_knots: Vec<f64>,
+    d2_points: Vec<Vec2>,
+    d2_knots: Vec<f64>,
+    d3_points: Vec<Vec2>,
+    d3_knots: Vec<f64>,
+}
+
+impl QuinticBSpline {
+    /// Degree of a quintic B-spline (`p = 5`).
+    pub const DEGREE: usize = 5;
+
+    /// Builds a clamped quintic B-spline directly from control points (`len >= 6`).
+    ///
+    /// # Panics
+    /// Panics if `control_points.len() < 6`.
+    #[must_use]
+    pub fn from_control_points(control_points: Vec<Vec2>) -> Self {
+        assert!(
+            control_points.len() > Self::DEGREE,
+            "QuinticBSpline requires at least 6 control points, got {}",
+            control_points.len()
+        );
+        let knots = clamped_uniform_knots(control_points.len(), Self::DEGREE);
+        let (d1_points, d1_knots) = derivative_bspline(&control_points, &knots, Self::DEGREE);
+        let (d2_points, d2_knots) = derivative_bspline(&d1_points, &d1_knots, Self::DEGREE - 1);
+        let (d3_points, d3_knots) = derivative_bspline(&d2_points, &d2_knots, Self::DEGREE - 2);
+        Self {
+            control_points,
+            knots,
+            d1_points,
+            d1_knots,
+            d2_points,
+            d2_knots,
+            d3_points,
+            d3_knots,
+        }
+    }
+
+    /// Builds a clamped quintic (`C^4`) B-spline from waypoints using [`insert_quintic_subdivisions`].
+    ///
+    /// # Panics
+    /// Panics if `waypoints.len() < 2`.
+    #[must_use]
+    pub fn from_waypoints(waypoints: &[Vec2]) -> Self {
+        assert!(
+            waypoints.len() >= 2,
+            "At least 2 waypoints are required to build a QuinticBSpline"
+        );
+        Self::from_control_points(insert_quintic_subdivisions(waypoints))
+    }
+
+    /// Returns the spline control points.
+    #[inline]
+    #[must_use]
+    pub fn control_points(&self) -> &[Vec2] {
+        &self.control_points
+    }
+
+    /// Returns the clamped uniform knot vector.
+    #[inline]
+    #[must_use]
+    pub fn knots(&self) -> &[f64] {
+        &self.knots
+    }
+
+    /// Returns the strictly interior knots in `(0, 1)`.
+    #[inline]
+    #[must_use]
+    pub fn interior_knots(&self) -> &[f64] {
+        let end = self.knots.len().saturating_sub(Self::DEGREE + 1);
+        &self.knots[Self::DEGREE + 1..end]
+    }
+
+    /// Evaluates position `c(u)` for `u` in `[0.0, 1.0]`.
+    #[inline]
+    #[must_use]
+    pub fn position(&self, u: f64) -> Vec2 {
+        de_boor_eval(&self.control_points, &self.knots, 5, u)
+    }
+
+    /// Evaluates first parametric derivative `c'(u)` for `u` in `[0.0, 1.0]`.
+    #[inline]
+    #[must_use]
+    pub fn velocity(&self, u: f64) -> Vec2 {
+        de_boor_eval(&self.d1_points, &self.d1_knots, 4, u)
+    }
+
+    /// Evaluates second parametric derivative `c''(u)` for `u` in `[0.0, 1.0]`.
+    #[inline]
+    #[must_use]
+    pub fn acceleration(&self, u: f64) -> Vec2 {
+        de_boor_eval(&self.d2_points, &self.d2_knots, 3, u)
+    }
+
+    /// Evaluates third parametric derivative (jerk) `c'''(u)` for `u` in `[0.0, 1.0]`.
+    /// Because a quintic B-spline is `C^4`, `c'''(u)` is continuous across every interior knot.
+    #[inline]
+    #[must_use]
+    pub fn jerk(&self, u: f64) -> Vec2 {
+        de_boor_eval(&self.d3_points, &self.d3_knots, 2, u)
+    }
+
+    /// Evaluates tangent heading `atan2(y'(u), x'(u))`.
+    #[inline]
+    #[must_use]
+    pub fn heading(&self, u: f64) -> f64 {
+        self.velocity(u).angle()
+    }
+
+    /// Evaluates signed geometric curvature `k(u)` in `1/m`.
+    #[inline]
+    #[must_use]
+    pub fn curvature(&self, u: f64) -> f64 {
+        signed_curvature(self.velocity(u), self.acceleration(u))
+    }
+
+    /// Evaluates the exact continuous curvature derivative with respect to arc length `dk/ds`
+    /// (in `1/m^2`) at parameter `u in [0.0, 1.0]`.
+    #[inline]
+    #[must_use]
+    pub fn curvature_rate_ds(&self, u: f64) -> f64 {
+        let v = self.velocity(u);
+        let speed_sq = v.norm_sq();
+        if speed_sq <= 1e-18 {
+            return 0.0;
+        }
+        let a = self.acceleration(u);
+        let j = self.jerk(u);
+        let speed6 = speed_sq * speed_sq * speed_sq;
+        (v.cross(j) * speed_sq - 3.0 * v.cross(a) * v.dot(a)) / speed6
+    }
+
+    /// Evaluates position, derivatives, heading, and signed curvature at `u`.
+    #[must_use]
+    pub fn eval(&self, u: f64, cumulative_s: f64) -> SplineSample {
+        let pos = self.position(u);
+        let velocity = self.velocity(u);
+        let acceleration = self.acceleration(u);
+        SplineSample {
+            u,
+            s: cumulative_s,
+            position: pos,
+            velocity,
+            acceleration,
+            heading: velocity.angle(),
+            curvature: signed_curvature(velocity, acceleration),
+        }
+    }
+
+    /// Samples the spline uniformly in `u in [0, 1]` with `num_samples >= 2` points,
+    /// computing cumulative chordal arc length `s`.
+    #[must_use]
+    pub fn sample(&self, num_samples: usize) -> Vec<SplineSample> {
+        let n = num_samples.max(2);
+        let mut out = Vec::with_capacity(n);
+        let mut s = 0.0;
+        let mut prev_pos = self.position(0.0);
+        for i in 0..n {
+            let u = i as f64 / (n - 1) as f64;
+            let pos = if i == 0 { prev_pos } else { self.position(u) };
+            if i > 0 {
+                s += prev_pos.distance(pos);
+            }
+            prev_pos = pos;
+            let velocity = self.velocity(u);
+            let acceleration = self.acceleration(u);
+            out.push(SplineSample {
+                u,
+                s,
+                position: pos,
+                velocity,
+                acceleration,
+                heading: velocity.angle(),
+                curvature: signed_curvature(velocity, acceleration),
+            });
         }
         out
     }

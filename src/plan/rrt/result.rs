@@ -81,6 +81,16 @@ pub struct PlanResult {
     pub stats: PlanStats,
 }
 
+impl PlanResult {
+    /// Upgrades the pruned waypoint chain into a `C^4`-continuous clamped quintic B-spline
+    /// ([`crate::plan::bspline::QuinticBSpline`]) with continuous curvature derivative `dk/ds`
+    /// and zero terminal curvature & steering velocity.
+    #[must_use]
+    pub fn to_quintic_spline(&self) -> crate::plan::bspline::QuinticBSpline {
+        crate::plan::bspline::QuinticBSpline::from_waypoints(&self.waypoints)
+    }
+}
+
 /// Internal candidate solution tracked during anytime search.
 pub(super) struct CandidateSolution {
     pub(super) cost: f64,
