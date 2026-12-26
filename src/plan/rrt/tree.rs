@@ -1,6 +1,7 @@
-//! Internal RRT search tree with synchronized 2D KD-tree spatial indexing.
+//! Internal RRT search tree with synchronized 2D KD-tree spatial indexing
+//! and child adjacency lists supporting full nonholonomic Bi-RRT* subtree rewiring.
 
-use crate::geometry::{Pose2D, Vec2};
+use crate::geometry::{wrap_angle, Pose2D, Vec2};
 use crate::kdtree::KdTree2D;
 
 use super::PlanContext;
@@ -10,6 +11,8 @@ use super::PlanContext;
 pub(super) struct TreeNode {
     pub(super) pose: Pose2D,
     pub(super) parent: Option<usize>,
+    /// Direct child node indices (maintained for nonholonomic RRT* subtree rewiring).
+    children: Vec<usize>,
     /// Virtual incoming parent position used only when `parent.is_none()`.
     virtual_parent: Vec2,
     /// Cumulative Euclidean cost from the tree root.
@@ -41,7 +44,7 @@ impl SearchTree {
         let heading = root.heading_vec();
         let virtual_parent = root.position() - heading * ctx.config.d_max;
         let vehicle_heading = if is_goal_tree {
-            crate::geometry::wrap_angle(root.theta + std::f64::consts::PI)
+            wrap_angle(root.theta + std::f64::consts::PI)
         } else {
             root.theta
         };
@@ -61,6 +64,7 @@ impl SearchTree {
                     tree.nodes.push(TreeNode {
                         pose: root,
                         parent: None,
+                        children: vec![1],
                         virtual_parent,
                         cost: 0.0,
                         expandable: false,
@@ -69,6 +73,7 @@ impl SearchTree {
                     tree.nodes.push(TreeNode {
                         pose: anchor_pose,
                         parent: Some(0),
+                        children: Vec::new(),
                         virtual_parent: root.position(),
                         cost: dist,
                         expandable: true,
@@ -84,6 +89,7 @@ impl SearchTree {
         tree.nodes.push(TreeNode {
             pose: root,
             parent: None,
+            children: Vec::new(),
             virtual_parent,
             cost: 0.0,
             expandable: true,
@@ -110,6 +116,13 @@ impl SearchTree {
         self.has_heading_anchor
     }
 
+    /// Returns `true` if `idx` is the root or a protected boundary-heading anchor node
+    /// that must never be rewired to a different parent.
+    #[inline]
+    pub(super) fn is_protected(&self, idx: usize) -> bool {
+        idx == 0 || (self.has_heading_anchor && idx == 1)
+    }
+
     /// Returns `true` if this tree grows backward from the goal pose.
     #[inline]
     pub(super) fn is_goal_tree(&self) -> bool {
@@ -120,6 +133,12 @@ impl SearchTree {
     #[inline]
     pub(super) fn node(&self, idx: usize) -> &TreeNode {
         &self.nodes[idx]
+    }
+
+    /// Returns the direct children of node `idx`.
+    #[inline]
+    pub(super) fn children(&self, idx: usize) -> &[usize] {
+        &self.nodes[idx].children
     }
 
     /// Returns a reference to the spatial KD-tree index.
@@ -137,12 +156,53 @@ impl SearchTree {
         self.nodes.push(TreeNode {
             pose,
             parent: Some(parent),
+            children: Vec::new(),
             virtual_parent: p_pos,
             cost,
             expandable: true,
         });
+        self.nodes[parent].children.push(id);
         self.kdtree.insert(pose.position(), pose.theta, id);
         id
+    }
+
+    /// Rewires `child_idx` to attach to `new_parent_idx`, updating its incoming heading,
+    /// parent/child adjacency lists, KD-tree heading, and propagating the cost reduction
+    /// iteratively to every descendant in `child_idx`'s subtree.
+    pub(super) fn rewire_node(&mut self, child_idx: usize, new_parent_idx: usize) {
+        if self.is_protected(child_idx) || child_idx == new_parent_idx {
+            return;
+        }
+        let old_parent = self.nodes[child_idx].parent;
+        if old_parent == Some(new_parent_idx) {
+            return;
+        }
+
+        if let Some(op) = old_parent {
+            self.nodes[op].children.retain(|&c| c != child_idx);
+        }
+
+        let new_parent_pos = self.nodes[new_parent_idx].pose.position();
+        let child_pos = self.nodes[child_idx].pose.position();
+        let new_heading = wrap_angle((child_pos - new_parent_pos).angle());
+        let new_cost = self.nodes[new_parent_idx].cost + new_parent_pos.distance(child_pos);
+        let cost_delta = new_cost - self.nodes[child_idx].cost;
+
+        self.nodes[child_idx].parent = Some(new_parent_idx);
+        self.nodes[child_idx].virtual_parent = new_parent_pos;
+        self.nodes[child_idx].pose.theta = new_heading;
+        self.nodes[child_idx].cost = new_cost;
+        self.nodes[new_parent_idx].children.push(child_idx);
+
+        self.kdtree
+            .update_heading(child_pos, child_idx, new_heading);
+
+        // Iteratively propagate `cost_delta` through the entire descendant subtree.
+        let mut stack: Vec<usize> = self.nodes[child_idx].children.clone();
+        while let Some(desc) = stack.pop() {
+            self.nodes[desc].cost += cost_delta;
+            stack.extend_from_slice(&self.nodes[desc].children);
+        }
     }
 
     /// Returns the incoming parent position of `idx` (or virtual parent if `idx` is root).
@@ -233,5 +293,51 @@ mod tests {
         let tree_edge = SearchTree::init(edge_root, false, &ctx_unbounded);
         assert!(!tree_edge.has_heading_anchor());
         assert_eq!(tree_edge.len(), 1);
+    }
+
+    #[test]
+    fn rewire_updates_parent_children_heading_and_propagates_subtree_costs() {
+        let bounds = Bounds2D::new(0.0, 0.0, 40.0, 40.0);
+        let open = ObstacleSet::new().with_bounds(bounds);
+        let vehicle = BicycleModel::from_max_curvature(0.4, 2.5, 1.0);
+        let mut cfg = PlannerConfig::new(vehicle, bounds);
+        cfg.d_min = 2.0;
+        let ctx = PlanContext::new(&cfg, &open);
+
+        let mut tree = SearchTree::init(Pose2D::new(5.0, 5.0, 0.0), false, &ctx);
+        // Node 1 is anchor at (7, 5), cost = 2.
+        // Build a detour: 1 -> 2(10, 9) -> 3(15, 9) -> 4(19, 9)
+        let n2 = tree.add_node(Pose2D::new(10.0, 9.0, 0.9), 1);
+        let n3 = tree.add_node(Pose2D::new(15.0, 9.0, 0.0), n2);
+        let n4 = tree.add_node(Pose2D::new(19.0, 9.0, 0.0), n3);
+
+        // Shorter direct branch: 1 -> 5(11, 6)
+        let n5 = tree.add_node(Pose2D::new(11.0, 6.0, 0.2), 1);
+
+        let old_cost_n3 = tree.node(n3).cost;
+        let old_cost_n4 = tree.node(n4).cost;
+
+        // Rewire n3 to parent n5.
+        tree.rewire_node(n3, n5);
+
+        assert_eq!(tree.node(n3).parent, Some(n5));
+        assert!(!tree.children(n2).contains(&n3));
+        assert!(tree.children(n5).contains(&n3));
+        assert!(tree.node(n3).cost < old_cost_n3);
+        let expected_n3 = tree.node(n5).cost + Vec2::new(11.0, 6.0).distance(Vec2::new(15.0, 9.0));
+        assert!((tree.node(n3).cost - expected_n3).abs() < 1e-12);
+        // Descendant n4 cost must drop by the exact same delta.
+        let delta = expected_n3 - old_cost_n3;
+        assert!((tree.node(n4).cost - (old_cost_n4 + delta)).abs() < 1e-12);
+        assert_eq!(
+            tree.path_from_root(n4),
+            vec![
+                Vec2::new(5.0, 5.0),
+                Vec2::new(7.0, 5.0),
+                Vec2::new(11.0, 6.0),
+                Vec2::new(15.0, 9.0),
+                Vec2::new(19.0, 9.0),
+            ]
+        );
     }
 }

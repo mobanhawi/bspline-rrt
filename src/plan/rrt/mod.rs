@@ -255,6 +255,106 @@ impl<'a> PlanContext<'a> {
         Some(tree.add_node(Pose2D::new(new_pos.x, new_pos.y, heading), parent_idx))
     }
 
+    /// Nonholonomic Bi-RRT* subtree rewiring around newly added `new_idx`:
+    /// re-parents nearby nodes to `new_idx` whenever doing so strictly reduces cumulative cost
+    /// AND preserves curvature and collision feasibility for both the new incoming edge at
+    /// `new_idx` and EVERY existing outgoing child edge of the rewired node.
+    fn rewire_neighbors(&self, tree: &mut SearchTree, new_idx: usize) -> usize {
+        if !self.config.enable_rewiring || self.config.rewire_max_neighbors == 0 {
+            return 0;
+        }
+        let new_node = tree.node(new_idx);
+        let new_pos = new_node.pose.position();
+        let new_cost = new_node.cost;
+        let new_has_parent = new_node.parent.is_some();
+        let new_parent_is_root = new_node.parent == Some(0);
+        let new_parent_pos = tree.parent_pos(new_idx);
+
+        let candidates = tree.kdtree().within_radius(new_pos, self.config.d_max);
+        let mut rewired = 0usize;
+
+        for (cand_idx, dist) in candidates
+            .into_iter()
+            .take(self.config.rewire_max_neighbors)
+        {
+            if cand_idx == new_idx || tree.is_protected(cand_idx) || dist < self.config.d_min {
+                continue;
+            }
+            if tree.node(cand_idx).parent == Some(new_idx) {
+                continue;
+            }
+            // Strict cost improvement simultaneously guarantees cycle-freedom because costs
+            // increase strictly along every root-to-node chain.
+            let proposed_cost = new_cost + dist;
+            if proposed_cost + 1e-6 >= tree.node(cand_idx).cost {
+                continue;
+            }
+
+            let cand_pos = tree.node(cand_idx).pose.position();
+
+            // 1. Incoming corner at `new_idx`: (parent(new_idx), new_idx, cand_idx).
+            if segment_peak_curvature(
+                new_parent_pos,
+                new_pos,
+                cand_pos,
+                self.config.curvature_mode,
+            ) > self.k_max
+            {
+                continue;
+            }
+
+            // 2. Straight edge collision check for `new_idx -> cand_idx`.
+            if !self.is_tree_edge_free(tree, new_pos, cand_pos) {
+                continue;
+            }
+
+            // 3. Turn-arc collision check at `new_idx` (if `new_idx` has a real parent).
+            if self.config.check_spline_arc_collision
+                && new_has_parent
+                && !self.is_tree_turn_arc_free(
+                    tree,
+                    new_parent_pos,
+                    new_pos,
+                    cand_pos,
+                    new_parent_is_root,
+                    false,
+                )
+            {
+                continue;
+            }
+
+            // 4. Nonholonomic child-edge feasibility check: EVERY existing outgoing child of
+            // `cand_idx` sees a new incoming leg `new_pos -> cand_pos`.
+            let children_feasible = tree.children(cand_idx).iter().all(|&child_idx| {
+                let child_pos = tree.node(child_idx).pose.position();
+                if segment_peak_curvature(new_pos, cand_pos, child_pos, self.config.curvature_mode)
+                    > self.k_max
+                {
+                    return false;
+                }
+                if self.config.check_spline_arc_collision
+                    && !self.is_tree_turn_arc_free(
+                        tree,
+                        new_pos,
+                        cand_pos,
+                        child_pos,
+                        new_idx == 0,
+                        false,
+                    )
+                {
+                    return false;
+                }
+                true
+            });
+
+            if children_feasible {
+                tree.rewire_node(cand_idx, new_idx);
+                rewired += 1;
+            }
+        }
+        rewired
+    }
+
     /// Checks whether `idx_a` in `tree_a` can directly `Join` `idx_b` in `tree_b`
     /// with collision freedom and curvature feasibility on BOTH sides (Section III-A).
     fn can_join_nodes(
@@ -507,6 +607,7 @@ impl BSplineRrtPlanner {
         let mut best: Option<CandidateSolution> = None;
         let mut first_solution_iter: Option<usize> = None;
         let mut solutions_found = 0usize;
+        let mut rewired_nodes = 0usize;
 
         // Fast path: check if initial start and goal tree tips can connect immediately.
         let s_tip = tree_s.tip_index();
@@ -522,6 +623,7 @@ impl BSplineRrtPlanner {
                         solutions_found,
                         tree_s.len(),
                         tree_g.len(),
+                        rewired_nodes,
                     ));
                 }
                 best = Some(candidate);
@@ -590,6 +692,9 @@ impl BSplineRrtPlanner {
                 continue;
             };
 
+            // Nonholonomic Bi-RRT* subtree rewiring around the newly added node.
+            rewired_nodes += ctx.rewire_neighbors(active, last_added);
+
             // Join: attempt to connect to k-nearest nodes in the opposite tree,
             // with optional RRT-Connect greedy multi-step advance.
             let mut joined_other = ctx.try_join(active, last_added, other);
@@ -639,6 +744,7 @@ impl BSplineRrtPlanner {
             solutions_found,
             tree_s.len(),
             tree_g.len(),
+            rewired_nodes,
         ))
     }
 }

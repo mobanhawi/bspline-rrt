@@ -68,6 +68,10 @@ which matches exact De Boor curvature to full `f64` precision across all $(L, r,
 - **Gap in baseline**: Approximating an elongated car with a single rear-axle circle of diameter $1.5 W$ (or a circumscribing circle) is overly conservative in narrow corridors and tight parking bays.
 - **Enhancement**: `VehicleFootprint` adds `MultiCircle` (with `VehicleFootprint::from_rectangle(length, width, rear_overhang, num_circles)` computing exact minimal-radius overlapping disks) and `OrientedBox` (exact perimeter edges + inscribed core capsule + strictly interior corner-fill disks). `SplineCollisionExt` evaluates oriented footprints along `try_for_each_clamped_turn_arc_pose` and `CubicBSpline::heading(u)` with zero heap allocations, accounting for backward goal-tree edge orientation so asymmetric front/rear overhangs always face true travel direction.
 
+### 2.9 Full Nonholonomic Bi-RRT\* Tree Rewiring (`enable_rewiring`)
+- **Gap in baseline**: Local parent selection only optimizes the incoming parent of a newly inserted node without improving existing suboptimal tree branches passing nearby.
+- **Enhancement**: When `config.enable_rewiring = true` (default; disabled in `paper_faithful`), `rewire_neighbors` evaluates nearby nodes within `d_max` after every extension, re-parenting a node to `new_idx` whenever doing so strictly reduces cumulative cost (guaranteeing cycle-freedom), passes curvature and spline-arc checks at `new_idx`, AND preserves curvature and spline-arc feasibility across **every existing outgoing child edge** of the rewired node. `SearchTree::rewire_node` updates parent/child adjacency lists, synchronizes the KD-tree heading via `KdTree2D::update_heading`, and iteratively propagates the cost reduction down the entire descendant subtree.
+
 ---
 
 ## 3. Decoupled Map Architecture & Sensor Ingestion (`crate::map`)
@@ -103,8 +107,7 @@ To support embedded robotics stacks where perception and motion planning run as 
 
 Remaining roadmap items scheduled in this stacked PR series:
 
-1. **Full Tree Rewiring (Nonholonomic Bi-RRT\*)**: Extend local parent selection to full subtree rewiring when curvature feasibility is preserved across all child edges.
-2. **Quintic ($p = 5$, $C^3$/$C^4$) B-Spline Support**: Guarantee continuous curvature derivative $dk/ds$ analytically.
-3. **Reverse / Cusp Maneuvers (Reeds–Shepp Style)**: Support gear-change cusp nodes where speed reaches `0` and the vehicle switches between forward and reverse cubic B-spline segments.
-4. **Log-Odds Probabilistic `OccupancyGrid2D` & Incremental Replanning (ERRT / RRT-X)**: Add log-odds Bayesian cell updates for noisy LIDAR sensors and incrementally prune invalidated RRT subtrees on map updates.
-5. **`no_std` + `alloc` Support & Optional `serde` / SVG Feature Flags**: Gate `std`-only error traits and serialization/visualization behind Cargo feature flags for bare-metal Cortex-M / RISC-V flight and rover controllers.
+1. **Quintic ($p = 5$, $C^3$/$C^4$) B-Spline Support**: Guarantee continuous curvature derivative $dk/ds$ analytically.
+2. **Reverse / Cusp Maneuvers (Reeds–Shepp Style)**: Support gear-change cusp nodes where speed reaches `0` and the vehicle switches between forward and reverse cubic B-spline segments.
+3. **Log-Odds Probabilistic `OccupancyGrid2D` & Incremental Replanning (ERRT / RRT-X)**: Add log-odds Bayesian cell updates for noisy LIDAR sensors and incrementally prune invalidated RRT subtrees on map updates.
+4. **`no_std` + `alloc` Support & Optional `serde` / SVG Feature Flags**: Gate `std`-only error traits and serialization/visualization behind Cargo feature flags for bare-metal Cortex-M / RISC-V flight and rover controllers.
