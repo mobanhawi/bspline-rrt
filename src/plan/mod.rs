@@ -7,6 +7,7 @@
 
 pub mod bspline;
 pub mod curvature;
+pub mod cusp;
 pub mod rrt;
 pub mod trajectory;
 
@@ -19,6 +20,10 @@ pub use bspline::{
 pub use curvature::{
     curvature_eq6, curvature_uniform_span1, peak_curvature, segment_peak_curvature,
     solve_min_interior_angle, CurvatureBoundMode,
+};
+pub use cusp::{
+    CuspPlanner, CuspPlannerConfig, GearSegment, MotionDirection, MultiGearPlan,
+    MultiGearTrajectory, MultiGearTrajectoryPoint,
 };
 pub use rrt::{BSplineRrtPlanner, PlanError, PlanResult, PlanStats, PlannerConfig};
 pub use trajectory::{

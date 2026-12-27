@@ -67,8 +67,10 @@ pub use plan::{
     insert_quintic_subdivisions, peak_curvature, sample_clamped_turn_arc, sample_local_turn_arc,
     segment_peak_curvature, solve_min_interior_angle, try_for_each_clamped_turn_arc_point,
     try_for_each_clamped_turn_arc_pose, BSplineRrtPlanner, CubicBSpline, CurvatureBoundMode,
-    PlanError, PlanResult, PlanStats, PlannerConfig, QuinticBSpline, SplineCollisionExt,
-    SplineSample, Trajectory, TrajectoryPoint, TurnArcClamping, VelocityProfileConfig,
+    CuspPlanner, CuspPlannerConfig, GearSegment, MotionDirection, MultiGearPlan,
+    MultiGearTrajectory, MultiGearTrajectoryPoint, PlanError, PlanResult, PlanStats, PlannerConfig,
+    QuinticBSpline, SplineCollisionExt, SplineSample, Trajectory, TrajectoryPoint, TurnArcClamping,
+    VelocityProfileConfig,
 };
 pub use rng::Rng;
 pub use vehicle::{BicycleModel, FootprintCircle, VehicleFootprint, MAX_FOOTPRINT_CIRCLES};
