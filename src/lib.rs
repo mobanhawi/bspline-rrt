@@ -58,8 +58,8 @@ pub mod vehicle;
 pub use geometry::{angle_diff, interior_angle, wrap_angle, Bounds2D, Pose2D, Vec2};
 pub use kdtree::KdTree2D;
 pub use map::{
-    Box2D, Circle2D, CollisionMap, CompositeMap, LidarScan2D, LidarScan2DRef, MapInput,
-    ObstacleSet, OccupancyGrid2D, PointCloud2D, PointObstacleMap, Polygon2D,
+    Box2D, Circle2D, CollisionMap, CompositeMap, LidarScan2D, LidarScan2DRef, LogOddsConfig,
+    MapInput, ObstacleSet, OccupancyGrid2D, PointCloud2D, PointObstacleMap, Polygon2D,
 };
 pub use plan::{
     clamped_uniform_knots, curvature_eq6, curvature_uniform_span1, for_each_clamped_turn_arc_point,
@@ -69,8 +69,8 @@ pub use plan::{
     try_for_each_clamped_turn_arc_pose, BSplineRrtPlanner, CubicBSpline, CurvatureBoundMode,
     CuspPlanner, CuspPlannerConfig, GearSegment, MotionDirection, MultiGearPlan,
     MultiGearTrajectory, MultiGearTrajectoryPoint, PlanError, PlanResult, PlanStats, PlannerConfig,
-    QuinticBSpline, SplineCollisionExt, SplineSample, Trajectory, TrajectoryPoint, TurnArcClamping,
-    VelocityProfileConfig,
+    QuinticBSpline, ReplanResult, ReplanSession, SplineCollisionExt, SplineSample, Trajectory,
+    TrajectoryPoint, TurnArcClamping, VelocityProfileConfig,
 };
 pub use rng::Rng;
 pub use vehicle::{BicycleModel, FootprintCircle, VehicleFootprint, MAX_FOOTPRINT_CIRCLES};

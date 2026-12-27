@@ -11,11 +11,13 @@
 
 mod config;
 mod prune;
+mod replan;
 mod result;
 mod sampler;
 mod tree;
 
 pub use config::PlannerConfig;
+pub use replan::{ReplanResult, ReplanSession};
 pub use result::{PlanError, PlanResult, PlanStats};
 
 use std::f64::consts::PI;
@@ -33,12 +35,12 @@ use sampler::Sampler;
 use tree::SearchTree;
 
 /// Shared immutable context for a single [`BSplineRrtPlanner::plan`] invocation.
-pub(super) struct PlanContext<'a> {
-    pub(super) config: &'a PlannerConfig,
-    pub(super) map: &'a dyn CollisionMap,
-    pub(super) radius: f64,
-    pub(super) footprint: &'a crate::vehicle::VehicleFootprint,
-    pub(super) k_max: f64,
+struct PlanContext<'a> {
+    config: &'a PlannerConfig,
+    map: &'a dyn CollisionMap,
+    radius: f64,
+    footprint: &'a crate::vehicle::VehicleFootprint,
+    k_max: f64,
 }
 
 impl<'a> PlanContext<'a> {
@@ -52,9 +54,39 @@ impl<'a> PlanContext<'a> {
         }
     }
 
+    /// Verifies that an existing tree edge `parent_idx -> child_idx` (and its turning arc, if any)
+    /// remains collision-free in `self.map` during incremental replanning.
+    fn is_existing_tree_edge_valid(
+        &self,
+        tree: &SearchTree,
+        parent_idx: usize,
+        child_idx: usize,
+    ) -> bool {
+        let parent_node = tree.node(parent_idx);
+        let parent_pos = parent_node.pose.position();
+        let child_pos = tree.node(child_idx).pose.position();
+        if !self.is_tree_edge_free(tree, parent_pos, child_pos) {
+            return false;
+        }
+        if self.config.check_spline_arc_collision && parent_node.parent.is_some() {
+            let grand_parent = tree.parent_pos(parent_idx);
+            if !self.is_tree_turn_arc_free(
+                tree,
+                grand_parent,
+                parent_pos,
+                child_pos,
+                parent_node.parent == Some(0),
+                false,
+            ) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Checks a straight rear-axle edge `a -> b` with the vehicle oriented at `vehicle_heading`.
     #[inline]
-    pub(super) fn is_directed_segment_free(&self, a: Vec2, b: Vec2, vehicle_heading: f64) -> bool {
+    fn is_directed_segment_free(&self, a: Vec2, b: Vec2, vehicle_heading: f64) -> bool {
         self.map
             .is_segment_footprint_free(a, b, vehicle_heading, self.footprint)
     }

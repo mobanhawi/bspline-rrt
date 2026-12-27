@@ -25,7 +25,9 @@ pub use cusp::{
     CuspPlanner, CuspPlannerConfig, GearSegment, MotionDirection, MultiGearPlan,
     MultiGearTrajectory, MultiGearTrajectoryPoint,
 };
-pub use rrt::{BSplineRrtPlanner, PlanError, PlanResult, PlanStats, PlannerConfig};
+pub use rrt::{
+    BSplineRrtPlanner, PlanError, PlanResult, PlanStats, PlannerConfig, ReplanResult, ReplanSession,
+};
 pub use trajectory::{
     generate_quintic_velocity_profile, generate_velocity_profile, Trajectory, TrajectoryPoint,
     VelocityProfileConfig,
