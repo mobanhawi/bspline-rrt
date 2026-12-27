@@ -14,3 +14,7 @@ svg = []
 json = []
 
 [dependencies]
+
+[[example]]
+name = "render_examples"
+required-features = ["std", "svg"]
