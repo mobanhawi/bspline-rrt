@@ -12,8 +12,9 @@ pub mod trajectory;
 
 pub use bspline::{
     clamped_uniform_knots, for_each_clamped_turn_arc_point, insert_midpoints,
-    sample_clamped_turn_arc, sample_local_turn_arc, try_for_each_clamped_turn_arc_point,
-    try_for_each_clamped_turn_arc_pose, CubicBSpline, SplineSample, TurnArcClamping,
+    insert_quintic_subdivisions, sample_clamped_turn_arc, sample_local_turn_arc,
+    try_for_each_clamped_turn_arc_point, try_for_each_clamped_turn_arc_pose, CubicBSpline,
+    QuinticBSpline, SplineSample, TurnArcClamping,
 };
 pub use curvature::{
     curvature_eq6, curvature_uniform_span1, peak_curvature, segment_peak_curvature,
@@ -21,7 +22,8 @@ pub use curvature::{
 };
 pub use rrt::{BSplineRrtPlanner, PlanError, PlanResult, PlanStats, PlannerConfig};
 pub use trajectory::{
-    generate_velocity_profile, Trajectory, TrajectoryPoint, VelocityProfileConfig,
+    generate_quintic_velocity_profile, generate_velocity_profile, Trajectory, TrajectoryPoint,
+    VelocityProfileConfig,
 };
 
 use crate::geometry::{Pose2D, Vec2};
@@ -281,6 +283,68 @@ pub trait SplineCollisionExt: CollisionMap {
     ) -> bool {
         if let Some(radius) = footprint.is_single_circle() {
             return self.is_spline_free(spline, radius, samples);
+        }
+        let n = samples.max(2);
+        let p0_pos = spline.position(0.0);
+        let mut prev_pose = Pose2D::new(p0_pos.x, p0_pos.y, spline.heading(0.0));
+        if !self.is_pose_footprint_free(prev_pose, footprint) {
+            return false;
+        }
+        for i in 1..n {
+            let u = i as f64 / (n - 1) as f64;
+            let pos = spline.position(u);
+            let pose = Pose2D::new(pos.x, pos.y, spline.heading(u));
+            let ok = match footprint {
+                VehicleFootprint::MultiCircle { circles, count } => {
+                    circles[..*count].iter().all(|c| {
+                        self.is_segment_free(
+                            c.world_center(prev_pose),
+                            c.world_center(pose),
+                            c.radius,
+                        )
+                    })
+                }
+                _ => self.is_pose_footprint_free(pose, footprint),
+            };
+            if !ok {
+                return false;
+            }
+            prev_pose = pose;
+        }
+        true
+    }
+
+    /// Returns `true` if a sampled `C^4` [`QuinticBSpline`] trajectory is collision-free for a
+    /// circular vehicle of radius `radius` (zero heap allocations).
+    #[must_use]
+    fn is_quintic_spline_free(&self, spline: &QuinticBSpline, radius: f64, samples: usize) -> bool {
+        let n = samples.max(2);
+        let mut prev = spline.position(0.0);
+        if !self.is_point_free(prev, radius) {
+            return false;
+        }
+        for i in 1..n {
+            let u = i as f64 / (n - 1) as f64;
+            let curr = spline.position(u);
+            if !self.is_segment_free(prev, curr, radius) {
+                return false;
+            }
+            prev = curr;
+        }
+        true
+    }
+
+    /// Returns `true` if sweeping `footprint` oriented along `spline.heading(u)` over the entire
+    /// `C^4` [`QuinticBSpline`] is collision-free (zero heap allocations).
+    #[must_use]
+    fn is_quintic_spline_footprint_free(
+        &self,
+        spline: &QuinticBSpline,
+        footprint: &VehicleFootprint,
+        samples: usize,
+    ) -> bool {
+        if let Some(radius) = footprint.is_single_circle() {
+            return self.is_quintic_spline_free(spline, radius, samples);
         }
         let n = samples.max(2);
         let p0_pos = spline.position(0.0);

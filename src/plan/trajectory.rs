@@ -258,6 +258,72 @@ pub fn generate_velocity_profile(
         }
     }
 
+    // Apply start and end boundary speeds and run forward-backward passes.
+    finalize_velocity_profile(samples, v, vehicle, config)
+}
+
+/// Computes a time-optimal forward–backward longitudinal velocity profile along a `C^4`
+/// [`crate::plan::bspline::QuinticBSpline`], enforcing lateral acceleration, longitudinal
+/// acceleration/braking, and exact continuous steering-rate limits.
+///
+/// # Panics
+/// Panics if `max_speed`, `max_lon_accel`, `max_lon_decel`, or `max_lat_accel` is not positive.
+#[must_use]
+pub fn generate_quintic_velocity_profile(
+    spline: &crate::plan::bspline::QuinticBSpline,
+    vehicle: &BicycleModel,
+    config: &VelocityProfileConfig,
+) -> Trajectory {
+    assert!(
+        config.max_speed.is_finite() && config.max_speed > 0.0,
+        "max_speed must be positive"
+    );
+    assert!(
+        config.max_lon_accel.is_finite() && config.max_lon_accel > 0.0,
+        "max_lon_accel must be positive"
+    );
+    assert!(
+        config.max_lon_decel.is_finite() && config.max_lon_decel > 0.0,
+        "max_lon_decel must be positive"
+    );
+    assert!(
+        config.max_lat_accel.is_finite() && config.max_lat_accel > 0.0,
+        "max_lat_accel must be positive"
+    );
+
+    let samples = spline.sample(config.num_samples.max(4));
+    let n = samples.len();
+    let mut v = vec![config.max_speed; n];
+
+    for (i, sample) in samples.iter().enumerate() {
+        let k = sample.curvature.abs();
+        if k > 1e-9 {
+            v[i] = v[i].min((config.max_lat_accel / k).sqrt());
+        }
+        if let Some(phi_dot_max) = config.max_steering_rate {
+            if phi_dot_max.is_finite() && phi_dot_max > 0.0 {
+                let dk_ds = spline.curvature_rate_ds(sample.u).abs();
+                if dk_ds > 1e-9 {
+                    let w = vehicle.wheelbase;
+                    let wk = w * sample.curvature;
+                    let v_steer = phi_dot_max * (1.0 + wk * wk) / (w * dk_ds);
+                    v[i] = v[i].min(v_steer);
+                }
+            }
+        }
+    }
+
+    finalize_velocity_profile(samples, v, vehicle, config)
+}
+
+fn finalize_velocity_profile(
+    samples: Vec<SplineSample>,
+    mut v: Vec<f64>,
+    vehicle: &BicycleModel,
+    config: &VelocityProfileConfig,
+) -> Trajectory {
+    let n = samples.len();
+
     // Apply start and end boundary speeds.
     v[0] = v[0].min(config.start_speed.clamp(0.0, config.max_speed));
     v[n - 1] = v[n - 1].min(config.end_speed.clamp(0.0, config.max_speed));
@@ -277,9 +343,6 @@ pub fn generate_velocity_profile(
     }
 
     // 4. Integrate timestamps and compute accelerations.
-    // Under constant acceleration across `ds`, `dt = 2 * ds / (v_i + v_{i+1})` is exact and finite
-    // even when one endpoint is at rest (`v_i == 0, v_{i+1} > 0`); `min_integration_speed` is used
-    // only as a division-by-zero safeguard when both endpoints are at rest (`v_i + v_{i+1} == 0`).
     let mut times = vec![0.0; n];
     for i in 0..n - 1 {
         let ds = (samples[i + 1].s - samples[i].s).max(0.0);
