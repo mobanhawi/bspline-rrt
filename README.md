@@ -8,6 +8,18 @@ This crate implements the complete paper algorithm—coupled kinematic bicycle m
 
 ---
 
+## Visual Examples
+
+All diagrams below are generated directly by this crate's zero-dependency `svg` exporter (`cargo run --release --features svg --example render_examples`):
+
+| Cluttered Scene ($C^2$ Cubic vs. $C^4$ Quintic) | Narrow 3.4 m Corridor (Exact `OrientedBox` Footprint) |
+| :---: | :---: |
+| ![Cluttered scene cubic vs quintic spline](docs/images/cluttered_scene.svg) | ![Narrow corridor with oriented box footprint](docs/images/footprint_corridor.svg) |
+| **Dead-End Reverse Bay Parking (`CuspPlanner`)** | **Bayesian Log-Odds LIDAR Grid + Incremental Replan** |
+| ![Reverse bay parking cusp maneuver](docs/images/reverse_parking.svg) | ![Log-odds LIDAR occupancy grid and incremental replan](docs/images/lidar_log_odds_replan.svg) |
+
+---
+
 ## Architecture: Decoupled Maps & Planning
 
 ```text
@@ -179,6 +191,26 @@ let radar = RadarFrame {
 let bounds = Bounds2D::new(0.0, 0.0, 50.0, 30.0);
 // Plan directly on a KD-tree point map without allocating a raster grid:
 let map = PointObstacleMap::from_input(&radar, 0.4).with_bounds(bounds);
+```
+
+### 4. Exporting Paths & Obstacles as SVG (`--features svg`)
+
+```rust
+use bspline_rrt::svg::{SvgConfig, SvgRenderer};
+
+let mut renderer = SvgRenderer::new(bounds, SvgConfig::default());
+renderer
+    .add_obstacle_set(&obstacles) // or .add_occupancy_grid(&grid)
+    .add_plan_result(&plan)       // or .add_multi_gear_plan(&mg_plan)
+    .add_quintic_spline(&plan.to_quintic_spline(), "#059669", 2.2)
+    .add_title("Planned C2 & C4 B-Spline Trajectory");
+std::fs::write("docs/images/plan.svg", renderer.finish()).unwrap();
+```
+
+To regenerate all four diagrams shown above:
+
+```bash
+cargo run --release --features svg --example render_examples
 ```
 
 ---

@@ -406,6 +406,43 @@ impl SvgRenderer {
         self
     }
 
+    /// Adds a title banner along the top edge of the SVG canvas.
+    pub fn add_title(&mut self, title: &str) -> &mut Self {
+        let cx = 0.5 * self.config.width_px;
+        let y = (self.config.padding_px * 0.68).max(16.0);
+        let _ = write!(
+            self.body,
+            "  <text x=\"{cx:.2}\" y=\"{y:.2}\" text-anchor=\"middle\" font-family=\"system-ui,-apple-system,sans-serif\" font-size=\"15\" font-weight=\"600\" fill=\"#0f172a\">"
+        );
+        push_xml_escaped(&mut self.body, title);
+        self.body.push_str("</text>\n");
+        self
+    }
+
+    /// Adds a compact color-swatch legend along the bottom edge of the SVG canvas.
+    /// Each item is `(label, css_color)`.
+    pub fn add_legend(&mut self, items: &[(&str, &str)]) -> &mut Self {
+        if items.is_empty() {
+            return self;
+        }
+        let y = self.config.height_px - (self.config.padding_px * 0.32).max(8.0);
+        let spacing = (self.config.width_px - 2.0 * self.config.padding_px) / items.len() as f64;
+        self.body.push_str("  <g font-family=\"system-ui,-apple-system,sans-serif\" font-size=\"12\" fill=\"#334155\">\n");
+        for (i, &(label, color)) in items.iter().enumerate() {
+            let x = self.config.padding_px + i as f64 * spacing + 4.0;
+            let _ = write!(
+                self.body,
+                "    <rect x=\"{x:.2}\" y=\"{:.2}\" width=\"12\" height=\"4\" rx=\"2\" fill=\"{color}\"/>\n    <text x=\"{:.2}\" y=\"{y:.2}\">",
+                y - 6.0,
+                x + 17.0
+            );
+            push_xml_escaped(&mut self.body, label);
+            self.body.push_str("</text>\n");
+        }
+        self.body.push_str("  </g>\n");
+        self
+    }
+
     /// Finalizes and returns the complete standalone `<svg>...</svg>` XML string.
     #[must_use]
     pub fn finish(self) -> String {
@@ -418,6 +455,18 @@ impl SvgRenderer {
         out.push_str(&self.body);
         out.push_str("</svg>\n");
         out
+    }
+}
+
+fn push_xml_escaped(out: &mut String, text: &str) {
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
     }
 }
 
