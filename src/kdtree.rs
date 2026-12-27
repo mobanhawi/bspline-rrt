@@ -201,6 +201,36 @@ impl KdTree2D {
         }
     }
 
+    /// Updates the stored heading `theta` for an existing entry `(pos, id)` in place
+    /// (used when nonholonomic RRT* rewiring changes a node's incoming edge direction).
+    ///
+    /// Returns `true` if the matching entry was found and updated.
+    pub fn update_heading(&mut self, pos: Vec2, id: usize, new_theta: f64) -> bool {
+        let Some(root) = self.root else {
+            return false;
+        };
+        self.update_heading_rec(root, pos, id, new_theta)
+    }
+
+    fn update_heading_rec(&mut self, idx: usize, pos: Vec2, id: usize, new_theta: f64) -> bool {
+        if self.nodes[idx].entry.id == id {
+            self.nodes[idx].entry.theta = new_theta;
+            return true;
+        }
+        let (diff, first, second) = self.nodes[idx].split_children(pos);
+        if let Some(child) = first {
+            if self.update_heading_rec(child, pos, id, new_theta) {
+                return true;
+            }
+        }
+        if diff.abs() <= 1e-12 {
+            if let Some(child) = second {
+                return self.update_heading_rec(child, pos, id, new_theta);
+            }
+        }
+        false
+    }
+
     /// Rebuilds the KD-tree into a perfectly balanced tree.
     pub fn rebuild(&mut self) {
         if self.nodes.len() <= 2 {

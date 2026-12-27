@@ -49,6 +49,11 @@ pub struct PlannerConfig {
     /// If `true`, evaluates nearby feasible parents in the same tree to reduce path cost
     /// (RRT*-style local parent selection).
     pub enable_local_parent_optimization: bool,
+    /// If `true`, performs full nonholonomic Bi-RRT* subtree rewiring around each newly added
+    /// node when curvature and collision feasibility are preserved across all child edges.
+    pub enable_rewiring: bool,
+    /// Maximum number of nearby nodes considered during each RRT* rewiring pass.
+    pub rewire_max_neighbors: usize,
     /// Additional iterations to run after finding the first feasible path using Informed RRT*
     /// ellipsoidal sampling to optimize path cost (`0` = stop immediately on first solution).
     pub anytime_iterations: usize,
@@ -81,6 +86,8 @@ impl PlannerConfig {
             bridge_test_probability: 0.10,
             bridge_test_sigma: 3.5,
             enable_local_parent_optimization: true,
+            enable_rewiring: true,
+            rewire_max_neighbors: 12,
             anytime_iterations: 0,
             curvature_cost_weight: 0.0,
             prune_passes: 4,
@@ -110,6 +117,8 @@ impl PlannerConfig {
             bridge_test_probability: 0.0,
             bridge_test_sigma: 3.5,
             enable_local_parent_optimization: false,
+            enable_rewiring: false,
+            rewire_max_neighbors: 0,
             anytime_iterations: 0,
             curvature_cost_weight: 0.0,
             prune_passes: 2,

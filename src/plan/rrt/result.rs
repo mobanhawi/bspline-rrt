@@ -58,6 +58,8 @@ pub struct PlanStats {
     pub start_tree_nodes: usize,
     /// Number of nodes in the goal tree `tau_g`.
     pub goal_tree_nodes: usize,
+    /// Number of nonholonomic RRT* subtree rewirings accepted during search.
+    pub rewired_nodes: usize,
     /// Unpruned polyline length of the final chosen path (meters).
     pub raw_polyline_length: f64,
     /// Pruned B-spline arc length (meters).
@@ -96,6 +98,7 @@ impl CandidateSolution {
         solutions_found: usize,
         start_tree_nodes: usize,
         goal_tree_nodes: usize,
+        rewired_nodes: usize,
     ) -> PlanResult {
         let raw_polyline_length: f64 = self
             .raw_waypoints
@@ -116,6 +119,7 @@ impl CandidateSolution {
                 solutions_found,
                 start_tree_nodes,
                 goal_tree_nodes,
+                rewired_nodes,
                 raw_polyline_length,
                 pruned_arc_length,
                 max_curvature,
