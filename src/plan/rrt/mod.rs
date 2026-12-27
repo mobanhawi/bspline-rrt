@@ -37,6 +37,7 @@ pub(super) struct PlanContext<'a> {
     pub(super) config: &'a PlannerConfig,
     pub(super) map: &'a dyn CollisionMap,
     pub(super) radius: f64,
+    pub(super) footprint: &'a crate::vehicle::VehicleFootprint,
     pub(super) k_max: f64,
 }
 
@@ -46,7 +47,61 @@ impl<'a> PlanContext<'a> {
             config,
             map,
             radius: config.vehicle.collision_radius,
+            footprint: &config.vehicle.footprint,
             k_max: config.vehicle.max_curvature(),
+        }
+    }
+
+    /// Checks a straight rear-axle edge `a -> b` with the vehicle oriented at `vehicle_heading`.
+    #[inline]
+    pub(super) fn is_directed_segment_free(&self, a: Vec2, b: Vec2, vehicle_heading: f64) -> bool {
+        self.map
+            .is_segment_footprint_free(a, b, vehicle_heading, self.footprint)
+    }
+
+    /// Checks a tree edge `from -> to`, accounting for goal-tree backward growth so asymmetric
+    /// vehicle footprints always face true forward travel direction.
+    #[inline]
+    fn is_tree_edge_free(&self, tree: &SearchTree, from: Vec2, to: Vec2) -> bool {
+        let heading = if tree.is_goal_tree() {
+            (from - to).angle()
+        } else {
+            (to - from).angle()
+        };
+        self.is_directed_segment_free(from, to, heading)
+    }
+
+    /// Checks a turning corner `(parent_pos, corner_pos, child_pos)` in `tree`, reversing point
+    /// order and clamping flags on the goal tree so asymmetric footprints sweep forward.
+    #[inline]
+    fn is_tree_turn_arc_free(
+        &self,
+        tree: &SearchTree,
+        parent_pos: Vec2,
+        corner_pos: Vec2,
+        child_pos: Vec2,
+        clamp_parent_side: bool,
+        clamp_child_side: bool,
+    ) -> bool {
+        let samples = self.config.spline_arc_samples_per_span;
+        if tree.is_goal_tree() {
+            self.map.is_clamped_turn_arc_footprint_free(
+                child_pos,
+                corner_pos,
+                parent_pos,
+                TurnArcClamping::from_flags(clamp_child_side, clamp_parent_side),
+                self.footprint,
+                samples,
+            )
+        } else {
+            self.map.is_clamped_turn_arc_footprint_free(
+                parent_pos,
+                corner_pos,
+                child_pos,
+                TurnArcClamping::from_flags(clamp_parent_side, clamp_child_side),
+                self.footprint,
+                samples,
+            )
         }
     }
 
@@ -137,16 +192,16 @@ impl<'a> PlanContext<'a> {
             let k =
                 segment_peak_curvature(cand_parent, cand_pos, new_pos, self.config.curvature_mode);
             if k <= self.k_max
-                && self.map.is_segment_free(cand_pos, new_pos, self.radius)
+                && self.is_tree_edge_free(tree, cand_pos, new_pos)
                 && (!self.config.check_spline_arc_collision
                     || cand_node.parent.is_none()
-                    || self.map.is_clamped_turn_arc_free(
+                    || self.is_tree_turn_arc_free(
+                        tree,
                         cand_parent,
                         cand_pos,
                         new_pos,
-                        TurnArcClamping::from_flags(cand_node.parent == Some(0), false),
-                        self.radius,
-                        self.config.spline_arc_samples_per_span,
+                        cand_node.parent == Some(0),
+                        false,
                     ))
             {
                 best_parent = cand_idx;
@@ -180,18 +235,18 @@ impl<'a> PlanContext<'a> {
         if k > self.k_max + 1e-9 {
             return None;
         }
-        if !self.map.is_segment_free(parent_pos, new_pos, self.radius) {
+        if !self.is_tree_edge_free(tree, parent_pos, new_pos) {
             return None;
         }
         if self.config.check_spline_arc_collision
             && has_parent
-            && !self.map.is_clamped_turn_arc_free(
+            && !self.is_tree_turn_arc_free(
+                tree,
                 grand_parent,
                 parent_pos,
                 new_pos,
-                TurnArcClamping::from_flags(parent_node.parent == Some(0), false),
-                self.radius,
-                self.config.spline_arc_samples_per_span,
+                parent_node.parent == Some(0),
+                false,
             )
         {
             return None;
@@ -230,35 +285,39 @@ impl<'a> PlanContext<'a> {
             return false;
         }
 
-        // Straight bridge collision check.
-        if !self.map.is_segment_free(pos_a, pos_b, self.radius) {
+        // Straight bridge collision check in true start-to-goal travel direction.
+        let bridge_heading = if tree_a.is_goal_tree() {
+            (pos_a - pos_b).angle()
+        } else {
+            (pos_b - pos_a).angle()
+        };
+        if !self.is_directed_segment_free(pos_a, pos_b, bridge_heading) {
             return false;
         }
 
         // Optional actual cubic B-spline corner arc collision checks on both sides,
-        // using exact boundary clamping when either corner is adjacent to a tree root.
+        // using exact boundary clamping and forward vehicle orientation.
         if self.config.check_spline_arc_collision {
-            let samples = self.config.spline_arc_samples_per_span;
             if node_a.parent.is_some()
-                && !self.map.is_clamped_turn_arc_free(
+                && !self.is_tree_turn_arc_free(
+                    tree_a,
                     parent_a,
                     pos_a,
                     pos_b,
-                    TurnArcClamping::from_flags(node_a.parent == Some(0), node_b.parent.is_none()),
-                    self.radius,
-                    samples,
+                    node_a.parent == Some(0),
+                    node_b.parent.is_none(),
                 )
             {
                 return false;
             }
             if node_b.parent.is_some()
-                && !self.map.is_clamped_turn_arc_free(
-                    pos_a,
-                    pos_b,
+                && !self.is_tree_turn_arc_free(
+                    tree_b,
                     parent_b,
-                    TurnArcClamping::from_flags(node_a.parent.is_none(), node_b.parent == Some(0)),
-                    self.radius,
-                    samples,
+                    pos_b,
+                    pos_a,
+                    node_b.parent == Some(0),
+                    node_a.parent.is_none(),
                 )
             {
                 return false;
@@ -350,14 +409,14 @@ impl<'a> PlanContext<'a> {
         if self.config.check_spline_arc_collision
             && !self
                 .map
-                .is_spline_free(&spline, self.radius, verify_samples)
+                .is_spline_footprint_free(&spline, self.footprint, verify_samples)
         {
             // Fall back to raw waypoints if pruning introduced a tiny grazing collision.
             let raw_spline = CubicBSpline::from_waypoints(&raw);
             let raw_samples = (raw.len() * 32).max(400);
             if !self
                 .map
-                .is_spline_free(&raw_spline, self.radius, raw_samples)
+                .is_spline_footprint_free(&raw_spline, self.footprint, raw_samples)
             {
                 return None;
             }
@@ -428,22 +487,22 @@ impl BSplineRrtPlanner {
         let ctx = PlanContext::new(&self.config, map);
 
         if !self.config.bounds.contains(start.position())
-            || !map.is_point_free(start.position(), ctx.radius)
+            || !map.is_pose_footprint_free(start, ctx.footprint)
         {
             return Err(PlanError::StartInCollision);
         }
         if !self.config.bounds.contains(goal.position())
-            || !map.is_point_free(goal.position(), ctx.radius)
+            || !map.is_pose_footprint_free(goal, ctx.footprint)
         {
             return Err(PlanError::GoalInCollision);
         }
 
         let mut rng = Rng::from_seed(self.config.seed);
 
-        let mut tree_s = SearchTree::init(start, &ctx);
+        let mut tree_s = SearchTree::init(start, false, &ctx);
         // Goal tree grows backward from goal, so its root heading is flipped by pi.
         let goal_reversed = Pose2D::new(goal.x, goal.y, wrap_angle(goal.theta + PI));
-        let mut tree_g = SearchTree::init(goal_reversed, &ctx);
+        let mut tree_g = SearchTree::init(goal_reversed, true, &ctx);
 
         let mut best: Option<CandidateSolution> = None;
         let mut first_solution_iter: Option<usize> = None;
