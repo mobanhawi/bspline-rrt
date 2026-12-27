@@ -6,6 +6,8 @@
 //! - [`PointCloud2D`]: Sensor-agnostic 2D obstacle point cloud.
 //! - [`PointObstacleMap`]: Grid-free [`CollisionMap`] backed directly by a balanced [`KdTree2D`].
 
+use alloc::vec::Vec;
+
 use crate::geometry::{Bounds2D, Pose2D, Vec2};
 use crate::kdtree::KdTree2D;
 
@@ -502,7 +504,8 @@ impl CollisionMap for PointObstacleMap {
 
 #[cfg(test)]
 mod tests {
-    use std::f64::consts::FRAC_PI_2;
+    use alloc::vec;
+    use core::f64::consts::FRAC_PI_2;
 
     use super::*;
 
@@ -705,7 +708,7 @@ mod tests {
 
         // Sensor outside grid shooting away (-X) misses the grid entirely without panic or mutation.
         let outside_shooting_away = LidarScan2DRef::new(
-            Pose2D::new(-5.0, 5.5, std::f64::consts::PI),
+            Pose2D::new(-5.0, 5.5, core::f64::consts::PI),
             0.0,
             0.1,
             0.2,

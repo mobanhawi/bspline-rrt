@@ -2,6 +2,12 @@
 //! into a time-parameterized trajectory respecting lateral acceleration, longitudinal
 //! acceleration/deceleration, and optional steering-rate limits.
 
+use alloc::vec;
+use alloc::vec::Vec;
+
+#[cfg(all(not(feature = "std"), not(test)))]
+use crate::math::FloatExt;
+
 use super::bspline::{CubicBSpline, SplineSample};
 use crate::geometry::{angle_diff, wrap_angle, Vec2};
 use crate::vehicle::BicycleModel;

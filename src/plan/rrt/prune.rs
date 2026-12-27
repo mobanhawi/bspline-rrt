@@ -1,5 +1,7 @@
 //! Multi-pass `Prune` waypoint shortcutting (Section III-A + windowed multi-node skip).
 
+use alloc::vec::Vec;
+
 use crate::geometry::Vec2;
 use crate::plan::bspline::TurnArcClamping;
 use crate::plan::curvature::segment_peak_curvature;
@@ -105,6 +107,8 @@ fn shortcut_valid(ctx: &PlanContext<'_>, pts: &[Vec2], i: usize, j: usize) -> bo
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec;
+
     use crate::geometry::Bounds2D;
     use crate::map::{Box2D, CollisionMap, ObstacleSet};
     use crate::plan::rrt::PlannerConfig;

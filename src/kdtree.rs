@@ -1,6 +1,11 @@
 //! 2D KD-tree spatial index supporting exact nearest-neighbor queries under the
 //! position + heading metric (Equation 7) as well as Euclidean `k`-NN and radius searches.
 
+use alloc::vec::Vec;
+
+#[cfg(all(not(feature = "std"), not(test)))]
+use crate::math::FloatExt;
+
 use crate::geometry::{angle_diff, point_to_segment_dist_sq, Pose2D, Vec2};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -502,7 +507,8 @@ impl KdTree2D {
 
 #[cfg(test)]
 mod tests {
-    use std::f64::consts::PI;
+    use alloc::vec;
+    use core::f64::consts::PI;
 
     use crate::rng::Rng;
 

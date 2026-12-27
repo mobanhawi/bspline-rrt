@@ -1,7 +1,9 @@
 //! Multi-gear / cusp maneuver planning (Reeds–Shepp style forward & reverse `C^2` B-spline
 //! segments connected at zero-velocity gear-switch cusps) for tight parking bays and 3-point turns.
 
-use std::f64::consts::{FRAC_PI_2, PI};
+use alloc::vec;
+use alloc::vec::Vec;
+use core::f64::consts::{FRAC_PI_2, PI};
 
 use crate::geometry::{wrap_angle, Pose2D, Vec2};
 use crate::map::CollisionMap;

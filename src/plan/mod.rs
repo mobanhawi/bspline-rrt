@@ -33,6 +33,9 @@ pub use trajectory::{
     VelocityProfileConfig,
 };
 
+#[cfg(all(not(feature = "std"), not(test)))]
+use crate::math::FloatExt;
+
 use crate::geometry::{Pose2D, Vec2};
 use crate::map::CollisionMap;
 use crate::vehicle::VehicleFootprint;
@@ -388,7 +391,7 @@ impl<T: CollisionMap + ?Sized> SplineCollisionExt for T {}
 
 #[cfg(test)]
 mod tests {
-    use std::f64::consts::FRAC_PI_2;
+    use core::f64::consts::FRAC_PI_2;
 
     use crate::geometry::Bounds2D;
     use crate::map::{Box2D, Circle2D, ObstacleSet};

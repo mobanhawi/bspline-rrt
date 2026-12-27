@@ -1,6 +1,10 @@
 //! Internal RRT search tree with synchronized 2D KD-tree spatial indexing
 //! and child adjacency lists supporting full nonholonomic Bi-RRT* subtree rewiring.
 
+use alloc::collections::VecDeque;
+use alloc::vec;
+use alloc::vec::Vec;
+
 use crate::geometry::{wrap_angle, Pose2D, Vec2};
 use crate::kdtree::KdTree2D;
 
@@ -44,7 +48,7 @@ impl SearchTree {
         let heading = root.heading_vec();
         let virtual_parent = root.position() - heading * ctx.config.d_max;
         let vehicle_heading = if is_goal_tree {
-            wrap_angle(root.theta + std::f64::consts::PI)
+            wrap_angle(root.theta + core::f64::consts::PI)
         } else {
             root.theta
         };
@@ -222,7 +226,7 @@ impl SearchTree {
         // BFS from root `0`, accepting each child only if its incoming edge and arc remain valid.
         let mut keep = vec![false; old_len];
         keep[0] = true;
-        let mut queue = std::collections::VecDeque::with_capacity(old_len);
+        let mut queue = VecDeque::with_capacity(old_len);
         queue.push_back(0usize);
 
         while let Some(u) = queue.pop_front() {

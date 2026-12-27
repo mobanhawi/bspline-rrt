@@ -1,6 +1,12 @@
 //! Cubic `C^2` B-spline construction, midpoint insertion, and De Boor evaluation
 //! (Section II-B and II-C of Elbanhawi, Simic & Jazar, 2015).
 
+use alloc::vec;
+use alloc::vec::Vec;
+
+#[cfg(all(not(feature = "std"), not(test)))]
+use crate::math::FloatExt;
+
 use crate::geometry::Vec2;
 
 /// A single evaluated sample along a [`CubicBSpline`].
@@ -74,11 +80,11 @@ pub fn clamped_uniform_knots(num_control_points: usize, degree: usize) -> Vec<f6
     );
     let num_spans = num_control_points - degree;
     let mut knots = Vec::with_capacity(num_control_points + degree + 1);
-    knots.extend(std::iter::repeat_n(0.0, degree + 1));
+    knots.extend(core::iter::repeat_n(0.0, degree + 1));
     for i in 1..num_spans {
         knots.push(i as f64 / num_spans as f64);
     }
-    knots.extend(std::iter::repeat_n(1.0, degree + 1));
+    knots.extend(core::iter::repeat_n(1.0, degree + 1));
     knots
 }
 
@@ -861,7 +867,7 @@ pub fn sample_clamped_turn_arc(
 
 #[cfg(test)]
 mod tests {
-    use std::f64::consts::FRAC_PI_2;
+    use core::f64::consts::FRAC_PI_2;
 
     use crate::geometry::angle_diff;
 

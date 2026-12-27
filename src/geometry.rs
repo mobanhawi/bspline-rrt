@@ -1,7 +1,10 @@
 //! Core 2D geometry primitives: vectors, poses, bounding boxes, and angle helpers.
 
-use std::f64::consts::PI;
-use std::ops::{Add, Div, Mul, Neg, Sub};
+use core::f64::consts::PI;
+use core::ops::{Add, Div, Mul, Neg, Sub};
+
+#[cfg(all(not(feature = "std"), not(test)))]
+use crate::math::FloatExt;
 
 /// A 2D point or vector in meters.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -442,7 +445,7 @@ pub fn segment_to_segment_dist_sq(a1: Vec2, a2: Vec2, b1: Vec2, b2: Vec2) -> f64
 
 #[cfg(test)]
 mod tests {
-    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+    use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
     use super::*;
 

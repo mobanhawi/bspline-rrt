@@ -1,6 +1,8 @@
 //! Composite map backend for fusing multiple heterogeneous [`CollisionMap`] implementations.
 
-use std::fmt;
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use core::fmt;
 
 use crate::geometry::{Bounds2D, Vec2};
 
@@ -90,6 +92,8 @@ impl CollisionMap for CompositeMap {
 
 #[cfg(test)]
 mod tests {
+    use alloc::format;
+
     use crate::map::{Box2D, Circle2D, ObstacleSet};
 
     use super::*;
